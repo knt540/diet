@@ -120,6 +120,13 @@ const ALIAS = {
   '牛乳': ['普通牛乳'], '鶏肉': ['にわとり'], 'とりにく': ['にわとり'], '鶏': ['にわとり'], 'ささみ': ['ささ身'],
   '豚肉': ['ぶた'], '豚': ['ぶた'], '牛肉': ['うし'], '牛': ['うし'],
   'パスタ': ['すぱげってぃ'], 'らーめん': ['中華めん'], 'ラーメン': ['中華めん'], '鮭': ['さけ'], 'さーもん': ['さけ', 'ます'],
+  // 料理（成分表の「調理済み流通食品類」など）の表記ゆれ
+  'からあげ': ['から揚げ'], '唐揚げ': ['から揚げ'], '唐揚': ['から揚げ'], 'から揚': ['から揚げ'],
+  '餃子': ['ぎょうざ'], 'ギョーザ': ['ぎょうざ'], '焼売': ['しゅうまい'], 'シューマイ': ['しゅうまい'], 'シュウマイ': ['しゅうまい'],
+  '春巻': ['春巻き'], 'はるまき': ['春巻き'], '炒飯': ['チャーハン'], '焼き飯': ['チャーハン'], '豚汁': ['とん汁'], 'ぶたじる': ['とん汁'],
+  '麻婆': ['麻婆'], 'マーボー': ['麻婆'], 'まーぼー': ['麻婆'], '牛丼': ['牛飯'], 'カレーライス': ['カレー類'],
+  '豚カツ': ['とんかつ'], 'トンカツ': ['とんかつ'], '味噌': ['みそ'], 'みそしる': ['とん汁', 'みそ'], '味噌汁': ['みそ'],
+  'ウィンナー': ['ウインナー'], 'カップラーメン': ['カップめん'], 'カップ麺': ['カップめん'], 'ナゲット': ['チキンナゲット'],
 };
 function normKey(s) {
   s = String(s).normalize('NFKC').toLowerCase();
@@ -305,7 +312,7 @@ $('#modal').addEventListener('click', e => { if (e.target.id === 'modal' || e.ta
 
 function slotSelect(sel) { return `<select id="mSlot">${SLOTS.map(s => `<option ${s === sel ? 'selected' : ''}>${s}</option>`).join('')}</select>`; }
 
-let MEAL_TAB = 'search';
+let MEAL_TAB = 'search', MANUAL_NAME = '';
 function openMealModal(slot) {
   slot = slot || defaultSlot();
   const html = `<div class="row between"><h2>食事を追加</h2><button class="icon" data-close aria-label="閉じる">✕</button></div>
@@ -323,19 +330,22 @@ function mealTab() {
   const box = $('#mBody');
   if (MEAL_TAB === 'search') {
     box.innerHTML = `<input id="q" type="search" placeholder="例：ごはん、鶏 むね、バナナ" autocomplete="off">
-      <div class="muted" style="margin-top:4px">文部科学省「日本食品標準成分表」の約2,500品目から探せます（100gあたりの値）。料理名は手入力をお使いください。</div>
+      <div class="muted" style="margin-top:4px">文部科学省「日本食品標準成分表」の約2,500品目から探せます（100gあたりの値）。料理は、から揚げ・カレー・ぎょうざなど約50品です。プロテインや市販品は見つからなければ、ラベルの値を手入力で登録してください。</div>
       <div id="picked"></div><div class="results" id="res"><div class="empty" style="padding:10px">読み込み中…</div></div>`;
-    loadFoods().then(() => { $('#res') && ($('#res').innerHTML = '<div class="empty" style="padding:10px">食品名を入れてください</div>'); })
+    loadFoods().then(() => { if ($('#q')) $('#q').dispatchEvent(new Event('input')); })
       .catch(() => { $('#res') && ($('#res').innerHTML = '<div class="empty" style="padding:10px">食品データを読み込めませんでした</div>'); });
     const q = $('#q');
     q.addEventListener('input', () => {
       if (!FOODS) { loadFoods().then(() => q.dispatchEvent(new Event('input'))).catch(() => {}); return; }
-      const list = searchFoods(q.value);
-      $('#res').innerHTML = list.length ? list.map(f => `<div class="res" data-fid="${f.id}"><div class="n">${esc(f.name)}</div>
+      const list = searchFoods(q.value), word = q.value.trim();
+      const manual = word ? `<div class="res" data-manual="1" style="background:#f8fafc"><div class="n">✏️ 「${esc(word)}」を手入力で登録</div>
+        <div class="m">商品のラベルの値（1食分）を入れて、よく食べる物に登録できます</div></div>` : '';
+      $('#res').innerHTML = (list.length ? list.map(f => `<div class="res" data-fid="${f.id}"><div class="n">${esc(f.name)}</div>
         <div class="m">100gあたり ${f.kcal}kcal ・ P ${f.p ?? '-'} F ${f.f ?? '-'} C ${f.c ?? '-'}</div></div>`).join('')
-        : `<div class="empty" style="padding:10px">${q.value.trim() ? '見つかりません。ひらがなや短い言葉で試してください' : '食品名を入れてください'}</div>`;
+        : (word ? `<div class="empty" style="padding:10px">成分表に見つかりません。言葉を短くするか、ひらがなで試してください。</div>` : `<div class="empty" style="padding:10px">食品名を入れてください</div>`)) + manual;
     });
     $('#res').addEventListener('click', e => {
+      if (e.target.closest('[data-manual]')) { MANUAL_NAME = $('#q').value.trim(); MEAL_TAB = 'manual'; mealTab(); return; }
       const r = e.target.closest('[data-fid]'); if (!r) return;
       const f = FOODS.find(x => x.id === r.dataset.fid); if (f) pickFood(f);
     });
@@ -348,12 +358,14 @@ function mealTab() {
       const f = S.favs.find(x => x.id === r.dataset.fav); if (f) pickFav(f);
     });
   } else {
-    box.innerHTML = `<label class="f">名前<input id="mName" placeholder="例：コンビニのおにぎり（鮭）"></label>
+    const preset = MANUAL_NAME; MANUAL_NAME = '';
+    box.innerHTML = `<label class="f">名前<input id="mName" placeholder="例：プロテイン 1杯（30g）" value="${esc(preset)}"></label>
+      <div class="muted" style="margin:-4px 0 8px">商品は袋や箱のラベルにある「1食分」の値を入れると便利です。</div>
       <label class="f">カロリー (kcal)<input id="mKcal" type="number" inputmode="decimal"></label>
       <div class="grid3"><label class="f">P たんぱく質 (g)<input id="mP" type="number" inputmode="decimal"></label>
       <label class="f">F 脂質 (g)<input id="mF" type="number" inputmode="decimal"></label>
       <label class="f">C 炭水化物 (g)<input id="mC" type="number" inputmode="decimal"></label></div>
-      <label class="row" style="font-size:14px;margin:4px 0 10px"><input type="checkbox" id="mFav" style="width:auto"> よく食べる物にも登録</label>
+      <label class="row" style="font-size:14px;margin:4px 0 10px"><input type="checkbox" id="mFav" style="width:auto" ${preset ? 'checked' : ''}> よく食べる物にも登録</label>
       <button class="primary" id="mAdd" style="width:100%">追加</button>`;
     $('#mAdd').addEventListener('click', () => {
       const kcal = num($('#mKcal').value);
