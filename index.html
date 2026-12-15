@@ -15,7 +15,7 @@
   html,body{margin:0}
   body{font-family:"Hiragino Sans","Noto Sans JP","Segoe UI","Meiryo",sans-serif;background:var(--bg);color:var(--ink);font-size:15px;
        padding:0 0 calc(70px + env(safe-area-inset-bottom));-webkit-tap-highlight-color:transparent}
-  main{max-width:720px;margin:0 auto;padding:12px}
+  main{max-width:720px;margin:0 auto;padding:12px 12px 64px}
   h1{font-size:18px;margin:4px 0 10px}
   h2{font-size:15px;margin:0 0 8px}
   .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin-bottom:10px}
@@ -62,6 +62,21 @@
   .item .nm div{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .item .kc{font-weight:700;white-space:nowrap}
   .empty{color:#94a3b8;font-size:13px;padding:6px 0}
+  .empty.addrow{color:var(--acc2);cursor:pointer;padding:9px 0;font-weight:600}
+  .empty.addrow:active{background:#f0fdf4}
+
+  /* 食事の入口 */
+  .quick{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin:4px 0 6px}
+  .quick.two{grid-template-columns:1fr 1fr}
+  .quick button{display:flex;flex-direction:column;align-items:center;gap:2px;padding:10px 2px;font-size:11.5px;white-space:nowrap;letter-spacing:-.03em;font-weight:600;background:#f0fdf4;border-color:#bbf7d0;color:#065f46}
+  .quick button .ic{font-size:22px;line-height:1.1}
+  .fab{position:fixed;right:14px;bottom:calc(72px + env(safe-area-inset-bottom));z-index:60;background:var(--acc);border:none;color:#fff;font-weight:700;border-radius:999px;padding:13px 20px;box-shadow:0 4px 14px rgba(16,185,129,.45);font-size:15px}
+  .step{background:#f8fafc;border:1px solid var(--line);border-radius:10px;padding:10px;margin-bottom:8px}
+  .chip{border-radius:999px}
+  .chip.on{background:var(--acc);border-color:var(--acc);color:#fff}
+  .badge{display:inline-block;font-size:10px;font-weight:700;border-radius:6px;padding:1px 6px;vertical-align:1px}
+  .badge.set{background:#dbeafe;color:#1d4ed8}
+  .badge.recipe{background:#fef3c7;color:#92400e}
 
   /* 下のタブ */
   nav.tabs{position:fixed;left:0;right:0;bottom:0;background:#fff;border-top:1px solid var(--line);display:flex;padding-bottom:env(safe-area-inset-bottom);z-index:50}

@@ -138,7 +138,7 @@ async function loadFoods() {
   const res = await fetch('data/foods.json');
   const j = await res.json();
   FOODS_SRC = j.source;
-  FOODS = j.foods.map(f => ({ id: f[0], g: f[1], name: f[2], kcal: f[3], p: f[4], f: f[5], c: f[6],
+  FOODS = j.foods.map(f => ({ id: f[0], g: f[1], name: f[2].replace(/＜[^＞]*＞\s*/g, ''), kcal: f[3], p: f[4], f: f[5], c: f[6],
     key: normKey(f[2].replace(/＜[^＞]*＞/g, '')),
     toks: f[2].replace(/＜[^＞]*＞/g, '').split(/[\s　]+/).map(normKey).filter(Boolean) }));
   return FOODS;
@@ -233,13 +233,21 @@ function renderToday() {
   h += `</div>`;
 
   // 食事
-  h += `<div class="card"><div class="row between"><h2>食事</h2><button class="small primary" data-act="addmeal">＋ 追加</button></div>`;
+  h += `<div class="card"><h2>食事を記録する</h2>
+    <div class="quick">
+      <button data-act="addmeal" data-tab="search"><span class="ic">🔍</span>検索</button>
+      <button data-act="addmeal" data-tab="fav"><span class="ic">⭐</span>マイメニュー</button>
+      <button data-act="addmeal" data-tab="photo"><span class="ic">📷</span>写真でAI</button>
+      <button data-act="addmeal" data-tab="manual"><span class="ic">✏️</span>手入力</button>
+    </div>`;
   SLOTS.forEach(sl => {
     const ms = d.meals.filter(m => (m.slot || 'その他') === sl);
     if (!ms.length && sl === 'その他') return;
     const tot = ms.reduce((a, m) => a + (num(m.kcal) || 0), 0);
-    h += `<div class="slot"><div class="slot-h"><span>${sl}</span><span class="muted">${ms.length ? fmt(tot) + ' kcal' : ''} <button class="small" data-act="addmeal" data-slot="${sl}">＋</button></span></div>`;
-    if (!ms.length) h += `<div class="empty">まだありません</div>`;
+    h += `<div class="slot"><div class="slot-h"><span>${sl}${ms.length ? `<span class="muted" style="font-weight:400"> ${fmt(tot)} kcal</span>` : ''}</span><span>
+      ${ms.length >= 2 ? `<button class="small" data-act="saveset" data-slot="${sl}">セットに保存</button>` : ''}
+      ${ms.length ? `<button class="small" data-act="addmeal" data-slot="${sl}">＋ 追加</button>` : ''}</span></div>`;
+    if (!ms.length) h += `<div class="empty addrow" data-act="addmeal" data-slot="${sl}">＋ ${sl === '間食' ? '間食' : sl + 'ごはん'}を追加</div>`;
     ms.forEach(m => {
       h += `<div class="item" data-act="editmeal" data-id="${m.id}"><div class="nm"><div>${esc(m.name)}</div>
         <div class="muted">${m.grams ? esc(m.grams) + 'g ・ ' : ''}P ${r1(num(m.p) || 0)} F ${r1(num(m.f) || 0)} C ${r1(num(m.c) || 0)}</div></div>
@@ -271,6 +279,7 @@ function renderToday() {
     <label class="f">メモ（体調・睡眠・外食など）<textarea data-body="note">${esc(d.note || '')}</textarea></label>
     <div class="muted">測れた項目だけで大丈夫です。入力すると自動で保存されます。</div>
   </div>`;
+  h += `<button class="fab" data-act="addmeal">＋ 食事を記録</button>`;
   $('#view').innerHTML = h;
 
   $('#dpick').addEventListener('change', e => { if (e.target.value) { CUR = e.target.value > today() ? today() : e.target.value; render(); } });
@@ -294,7 +303,8 @@ $('#view').addEventListener('click', e => {
   if (a === 'prev') { CUR = addDays(CUR, -1); render(); }
   else if (a === 'next') { if (CUR < today()) { CUR = addDays(CUR, 1); render(); } }
   else if (a === 'tosettings') go('settings');
-  else if (a === 'addmeal') openMealModal(t.dataset.slot);
+  else if (a === 'addmeal') openMealModal(t.dataset.slot, t.dataset.tab);
+  else if (a === 'saveset') saveSlotAsSet(t.dataset.slot);
   else if (a === 'editmeal') openEditMeal(t.dataset.id);
   else if (a === 'addex') openExModal();
   else if (a === 'delex') {
@@ -312,13 +322,15 @@ $('#modal').addEventListener('click', e => { if (e.target.id === 'modal' || e.ta
 
 function slotSelect(sel) { return `<select id="mSlot">${SLOTS.map(s => `<option ${s === sel ? 'selected' : ''}>${s}</option>`).join('')}</select>`; }
 
-let MEAL_TAB = 'search', MANUAL_NAME = '', AI_NAME = '';
-function openMealModal(slot) {
+let MEAL_TAB = 'search', MANUAL_NAME = '', AI_NAME = '', AI_PHOTO = false, FAV_FILTER = 'all';
+function openMealModal(slot, tab, filter) {
   slot = slot || defaultSlot();
+  FAV_FILTER = filter || 'all';
+  if (tab === 'photo') { MEAL_TAB = 'ai'; AI_PHOTO = true; } else if (tab) MEAL_TAB = tab;
   const html = `<div class="row between"><h2>食事を追加</h2><button class="icon" data-close aria-label="閉じる">✕</button></div>
     <label class="f">区分${slotSelect(slot)}</label>
     <div class="seg" id="mSeg">
-      <button data-t="search">検索</button><button data-t="fav">よく食べる</button><button data-t="ai">AIに聞く</button><button data-t="manual">手入力</button>
+      <button data-t="search">🔍 検索</button><button data-t="fav">⭐ マイ</button><button data-t="ai">🤖 AI</button><button data-t="manual">✏️ 手入力</button>
     </div>
     <div id="mBody"></div>`;
   openModal(html);
@@ -341,7 +353,7 @@ function mealTab() {
       const manual = word ? `<div class="res" data-ai="1" style="background:#f8fafc"><div class="n">🤖 「${esc(word)}」を AI に聞く</div>
         <div class="m">ふだん使っている AI（${esc(aiLabel())}）で調べて、答えを貼り付けて追加できます</div></div>
         <div class="res" data-manual="1" style="background:#f8fafc"><div class="n">✏️ 「${esc(word)}」を手入力で登録</div>
-        <div class="m">商品のラベルの値（1食分）を入れて、よく食べる物に登録できます</div></div>` : '';
+        <div class="m">商品のラベルの値（1食分）を入れて、マイメニューに保存できます</div></div>` : '';
       $('#res').innerHTML = (list.length ? list.map(f => `<div class="res" data-fid="${f.id}"><div class="n">${esc(f.name)}</div>
         <div class="m">100gあたり ${f.kcal}kcal ・ P ${f.p ?? '-'} F ${f.f ?? '-'} C ${f.c ?? '-'}</div></div>`).join('')
         : (word ? `<div class="empty" style="padding:10px">成分表に見つかりません。言葉を短くするか、ひらがなで試してください。</div>` : `<div class="empty" style="padding:10px">食品名を入れてください</div>`)) + manual;
@@ -355,13 +367,7 @@ function mealTab() {
   } else if (MEAL_TAB === 'ai') {
     renderAiTab(box);
   } else if (MEAL_TAB === 'fav') {
-    if (!S.favs.length) { box.innerHTML = `<div class="empty">まだ登録がありません。検索・AI・手入力で追加した物は、自動でここに保存されます（追加するときにチェックを外すと保存しません）。</div>`; return; }
-    box.innerHTML = `<div id="picked"></div><div class="results" id="res">${S.favs.map(f => `<div class="res" data-fav="${f.id}"><div class="n">${esc(f.name)}</div>
-      <div class="m">${fmt(f.kcal)}kcal ・ P ${r1(num(f.p) || 0)} F ${r1(num(f.f) || 0)} C ${r1(num(f.c) || 0)}</div></div>`).join('')}</div>`;
-    $('#res').addEventListener('click', e => {
-      const r = e.target.closest('[data-fav]'); if (!r) return;
-      const f = S.favs.find(x => x.id === r.dataset.fav); if (f) pickFav(f);
-    });
+    renderFavTab(box);
   } else {
     const preset = MANUAL_NAME; MANUAL_NAME = '';
     box.innerHTML = `<label class="f">名前<input id="mName" placeholder="例：プロテイン 1杯（30g）" value="${esc(preset)}"></label>
@@ -370,7 +376,7 @@ function mealTab() {
       <div class="grid3"><label class="f">P たんぱく質 (g)<input id="mP" type="number" inputmode="decimal"></label>
       <label class="f">F 脂質 (g)<input id="mF" type="number" inputmode="decimal"></label>
       <label class="f">C 炭水化物 (g)<input id="mC" type="number" inputmode="decimal"></label></div>
-      <label class="row" style="font-size:14px;margin:4px 0 10px"><input type="checkbox" id="mFav" style="width:auto" checked> よく食べる物にも登録</label>
+      <label class="row" style="font-size:14px;margin:4px 0 10px"><input type="checkbox" id="mFav" style="width:auto" checked> マイメニューにも保存</label>
       <button class="primary" id="mAdd" style="width:100%">追加</button>`;
     $('#mAdd').addEventListener('click', () => {
       const kcal = num($('#mKcal').value);
@@ -387,7 +393,7 @@ function pickFood(f) {
     <div class="row" style="margin-top:8px"><label class="f" style="flex:1;margin:0">量 (g)<input id="pg" type="number" inputmode="decimal" value="100"></label></div>
     <div class="row wrap" style="margin-top:6px" id="gb">${gramsButtons()}</div>
     <div id="pv" style="margin:8px 0;font-weight:700"></div>
-    <label class="row" style="font-size:14px;margin-bottom:8px"><input type="checkbox" id="pFav" style="width:auto" checked> よく食べる物にも登録（この量で）</label>
+    <label class="row" style="font-size:14px;margin-bottom:8px"><input type="checkbox" id="pFav" style="width:auto" checked> マイメニューにも保存（この量で）</label>
     <button class="primary" id="pAdd" style="width:100%">追加</button></div>`;
   const calc = () => {
     const g = num($('#pg').value) || 0, k = g / 100;
@@ -405,10 +411,11 @@ function pickFood(f) {
   box.scrollIntoView({ block: 'nearest' });
 }
 function pickFav(f) {
+  if (f.type === 'set') return pickSet(f);
   const box = $('#picked');
   box.innerHTML = `<div class="picked"><b>${esc(f.name)}</b>
     <div class="row wrap" style="margin-top:8px" id="qb">${[0.5, 1, 1.5, 2].map(q => `<button class="small" data-q="${q}">×${q}</button>`).join('')}</div>
-    <label class="f" style="margin-top:6px">数量<input id="fq" type="number" inputmode="decimal" step="0.5" value="1"></label>
+    <label class="f" style="margin-top:6px">${f.type === 'recipe' ? '何人前' : '数量'}<input id="fq" type="number" inputmode="decimal" step="0.5" value="1"></label>
     <div id="pv" style="margin:6px 0 10px;font-weight:700"></div>
     <button class="primary" id="pAdd" style="width:100%">追加</button></div>`;
   const calc = () => {
@@ -421,10 +428,170 @@ function pickFav(f) {
   $('#qb').addEventListener('click', e => { const b = e.target.closest('[data-q]'); if (b) { $('#fq').value = b.dataset.q; calc(); } });
   $('#pAdd').addEventListener('click', () => {
     const { q, v } = calc(); if (!q) { toast('数量を入れてください'); return; }
-    addMeal({ name: q === 1 ? f.name : `${f.name} ×${q}`, kcal: r0(v.kcal), p: r1(v.p), f: r1(v.f), c: r1(v.c) }, false);
+    const nm = f.type === 'recipe' ? `${f.name}（${q}人前）` : (q === 1 ? f.name : `${f.name} ×${q}`);
+    addMeal({ name: nm, kcal: r0(v.kcal), p: r1(v.p), f: r1(v.f), c: r1(v.c) }, false);
   });
   calc();
 }
+// ===== マイメニュー（単品・セット・レシピ） =====
+// favs の type：なし or 'item'＝単品、'set'＝セット（items をそれぞれ記録）、'recipe'＝レシピ（ings の合計 ÷ servings ＝ 1人前）
+const FAV_TYPES = { item: '単品', set: 'セット', recipe: 'レシピ' };
+const ftype = f => f.type || 'item';
+const pfcLine = f => `${fmt(f.kcal)}kcal ・ P ${r1(num(f.p) || 0)} F ${r1(num(f.f) || 0)} C ${r1(num(f.c) || 0)}`;
+function sumItems(items) {
+  const t = { kcal: 0, p: 0, f: 0, c: 0 };
+  items.forEach(it => ['kcal', 'p', 'f', 'c'].forEach(k => t[k] += num(it[k]) || 0));
+  return t;
+}
+function favSub(f) {
+  if (ftype(f) === 'set') return `${f.items.length}品 ・ ${pfcLine(f)}`;
+  if (ftype(f) === 'recipe') return `1人前 ${pfcLine(f)}（${f.servings}人分で登録）`;
+  return pfcLine(f);
+}
+function renderFavTab(box) {
+  const list = S.favs.filter(f => FAV_FILTER === 'all' || ftype(f) === FAV_FILTER).slice().reverse();
+  box.innerHTML = `<div class="row wrap" id="fChips" style="margin-bottom:8px">
+      ${[['all', 'すべて'], ['item', '単品'], ['set', 'セット'], ['recipe', 'レシピ']].map(([k, l]) => `<button class="small chip ${FAV_FILTER === k ? 'on' : ''}" data-k="${k}">${l}</button>`).join('')}
+    </div>
+    <div class="row" style="margin-bottom:8px"><button class="small" id="fNewSet" style="flex:1">＋ セットを作る</button><button class="small" id="fNewRecipe" style="flex:1">＋ レシピを作る</button></div>
+    <div id="picked"></div>
+    ${list.length ? `<div class="results" id="res">${list.map(f => `<div class="res" data-fav="${f.id}"><div class="n">${ftype(f) !== 'item' ? `<span class="badge ${ftype(f)}">${FAV_TYPES[ftype(f)]}</span> ` : ''}${esc(f.name)}</div>
+      <div class="m">${favSub(f)}</div></div>`).join('')}</div>`
+      : `<div class="empty">${S.favs.length ? 'この種類はまだありません。' : 'まだありません。検索・AI・手入力で追加した物は、自動でここに保存されます。'}<br>いつもの組み合わせは「セット」、手作りの料理は「レシピ」で登録できます。</div>`}`;
+  $('#fChips').addEventListener('click', e => { const b = e.target.closest('[data-k]'); if (b) { FAV_FILTER = b.dataset.k; renderFavTab(box); } });
+  $('#fNewSet').addEventListener('click', () => openBuilder('set', null, $('#mSlot').value));
+  $('#fNewRecipe').addEventListener('click', () => openBuilder('recipe', null, $('#mSlot').value));
+  const res = $('#res');
+  if (res) res.addEventListener('click', e => {
+    const r = e.target.closest('[data-fav]'); if (!r) return;
+    const f = S.favs.find(x => x.id === r.dataset.fav); if (f) pickFav(f);
+  });
+}
+function pickSet(f) {
+  const box = $('#picked');
+  box.innerHTML = `<div class="picked"><b>${esc(f.name)}</b>
+    ${f.items.map((it, i) => `<label class="item" style="cursor:pointer"><input type="checkbox" data-i="${i}" checked style="width:auto">
+      <div class="nm"><div>${esc(it.name)}</div><div class="muted">${it.grams ? it.grams + 'g ・ ' : ''}P ${r1(num(it.p) || 0)} F ${r1(num(it.f) || 0)} C ${r1(num(it.c) || 0)}</div></div><div class="kc">${fmt(it.kcal)}</div></label>`).join('')}
+    <div class="muted" style="margin:6px 0">今日は食べなかった物はチェックを外してください。</div>
+    <button class="primary" id="pAdd" style="width:100%">セットを追加</button></div>`;
+  $('#pAdd').addEventListener('click', () => {
+    const pick = [...box.querySelectorAll('[data-i]')].filter(c => c.checked).map(c => f.items[c.dataset.i]);
+    if (!pick.length) { toast('追加する物を選んでください'); return; }
+    addMeal(pick.map(it => Object.assign({}, it)), false);
+  });
+  box.scrollIntoView({ block: 'nearest' });
+}
+const cleanItem = m => ({ name: m.name, grams: m.grams, foodId: m.foodId, kcal: num(m.kcal), p: num(m.p), f: num(m.f), c: num(m.c) });
+function saveSlotAsSet(slot) {
+  const d = day(CUR); const ms = d ? d.meals.filter(m => (m.slot || 'その他') === slot) : [];
+  if (!ms.length) return;
+  openModal(`<div class="row between"><h2>セットとして保存</h2><button class="icon" data-close aria-label="閉じる">✕</button></div>
+    <div class="muted" style="margin-bottom:8px">この${esc(slot)}の ${ms.length}品を1つのセットにします。次からはマイメニューのタップ1回で、まとめて記録できます。</div>
+    <label class="f">セットの名前<input id="ssName" value="いつもの${esc(slot === '間食' ? '間食' : slot + 'ごはん')}"></label>
+    ${ms.map(m => `<div class="item"><div class="nm"><div>${esc(m.name)}</div></div><div class="kc">${fmt(m.kcal)}</div></div>`).join('')}
+    <button class="primary" id="ssSave" style="width:100%;margin-top:10px">保存</button>`);
+  $('#ssSave').addEventListener('click', () => {
+    const items = ms.map(cleanItem), name = $('#ssName').value.trim() || 'セット';
+    const rec = Object.assign({ type: 'set', name, items }, roundT(sumItems(items)));
+    const old = S.favs.find(f => ftype(f) === 'set' && f.name === name);
+    if (old && !confirm(`「${name}」はすでにあります。中身を置き換えますか？`)) return;
+    if (old) Object.assign(old, rec); else S.favs.push(Object.assign({ id: uid() }, rec));
+    save(); closeModal(); toast(old ? 'セットを置き換えました' : 'セットを保存しました');
+  });
+}
+const roundT = t => ({ kcal: r0(t.kcal), p: r1(t.p), f: r1(t.f), c: r1(t.c) });
+
+// セット・レシピを作る／直す画面。back があれば保存後に食事の追加画面へ戻る
+function openBuilder(kind, fav, back) {
+  const isR = kind === 'recipe';
+  const B = { name: fav ? fav.name : '', servings: fav && fav.servings ? fav.servings : (isR ? 2 : 1),
+    items: fav ? (isR ? fav.ings : fav.items).map(x => Object.assign({}, x)) : [] };
+  let sub = 'search';
+  openModal(`<div class="row between"><h2>${fav ? '' : '新しい'}${isR ? 'レシピ' : 'セット'}${fav ? 'を直す' : ''}</h2><button class="icon" data-close aria-label="閉じる">✕</button></div>
+    <div class="muted" style="margin-bottom:8px">${isR ? '材料と量を入れると、1人前のカロリーと PFC を計算して保存します。' : 'いつも一緒に食べる物をまとめます。追加すると、中の品がそれぞれ記録されます。'}</div>
+    <div class="${isR ? 'grid2' : ''}">
+      <label class="f">${isR ? 'レシピ名' : 'セットの名前'}<input id="bName" value="${esc(B.name)}" placeholder="${isR ? '例：自家製カレー' : '例：いつもの朝ごはん'}"></label>
+      ${isR ? `<label class="f">何人分の量か<input id="bServ" type="number" inputmode="decimal" step="0.5" value="${B.servings}"></label>` : ''}
+    </div>
+    <div id="bList"></div>
+    <div class="step" style="margin-top:8px"><b>${isR ? '材料' : '品'}を足す</b>
+      <div class="seg" id="bSeg" style="margin-top:6px"><button data-t="search">🔍 検索</button><button data-t="my">⭐ マイ</button><button data-t="manual">✏️ 手入力</button></div>
+      <div id="bBody"></div>
+    </div>
+    <div class="row" style="margin-top:10px">${fav ? '<button class="danger" id="bDel">削除</button>' : ''}<button class="primary" id="bSave" style="flex:1">保存</button></div>`);
+  const list = () => {
+    const t = sumItems(B.items), sv = isR ? (num($('#bServ').value) || 1) : 1;
+    $('#bList').innerHTML = (B.items.length ? B.items.map((it, i) => `<div class="item"><div class="nm"><div>${esc(it.name)}</div>
+        <div class="muted">${it.grams ? it.grams + 'g ・ ' : ''}P ${r1(num(it.p) || 0)} F ${r1(num(it.f) || 0)} C ${r1(num(it.c) || 0)}</div></div>
+        <div class="kc">${fmt(it.kcal)}</div><button class="icon" data-del="${i}" aria-label="外す">✕</button></div>`).join('')
+      : `<div class="empty">${isR ? '材料' : '品'}がまだありません。下から足してください。</div>`)
+      + (B.items.length ? `<div style="margin-top:6px;font-weight:700">${isR ? `合計 ${fmt(t.kcal)} kcal → 1人前 ${fmt(t.kcal / sv)} kcal ・ P ${r1(t.p / sv)} F ${r1(t.f / sv)} C ${r1(t.c / sv)}` : `合計 ${fmt(t.kcal)} kcal ・ P ${r1(t.p)} F ${r1(t.f)} C ${r1(t.c)}`}</div>` : '');
+  };
+  $('#bList').addEventListener('click', e => { const b = e.target.closest('[data-del]'); if (b) { B.items.splice(Number(b.dataset.del), 1); list(); } });
+  if (isR) $('#bServ').addEventListener('input', list);
+  const push = it => { B.items.push(it); list(); toast(`「${it.name}」を足しました`); };
+  const body = () => {
+    document.querySelectorAll('#bSeg button').forEach(b => b.classList.toggle('on', b.dataset.t === sub));
+    const bx = $('#bBody');
+    if (sub === 'search') {
+      bx.innerHTML = `<input id="bq" type="search" placeholder="例：豚こま、たまねぎ、カレールウ" autocomplete="off"><div id="bPick"></div><div class="results" id="bRes" style="max-height:34vh"></div>`;
+      const q = $('#bq');
+      const upd = () => { const l = searchFoods(q.value).slice(0, 40); $('#bRes').innerHTML = l.length ? l.map(f => `<div class="res" data-fid="${f.id}"><div class="n">${esc(f.name)}</div><div class="m">100gあたり ${f.kcal}kcal</div></div>`).join('') : `<div class="empty" style="padding:10px">${q.value.trim() ? '見つかりません。手入力も使えます' : '食品名を入れてください'}</div>`; };
+      q.addEventListener('input', () => { if (!FOODS) loadFoods().then(upd); else upd(); });
+      loadFoods().then(upd).catch(() => {});
+      $('#bRes').addEventListener('click', e => {
+        const r = e.target.closest('[data-fid]'); if (!r) return;
+        const f = FOODS.find(x => x.id === r.dataset.fid); if (!f) return;
+        $('#bPick').innerHTML = `<div class="picked"><b>${esc(f.name)}</b><div class="row" style="margin-top:6px"><input id="bg" type="number" inputmode="decimal" value="100" style="flex:1"><span>g</span><button class="primary" id="bAddF">足す</button></div><div class="row wrap" id="bgb" style="margin-top:6px">${gramsButtons()}</div></div>`;
+        $('#bgb').addEventListener('click', ev => { const b = ev.target.closest('[data-g]'); if (b) $('#bg').value = b.dataset.g; });
+        $('#bAddF').addEventListener('click', () => {
+          const g = num($('#bg').value); if (!g) { toast('量を入れてください'); return; }
+          const k = g / 100;
+          push({ name: f.name, grams: g, foodId: f.id, kcal: r0(f.kcal * k), p: r1((f.p || 0) * k), f: r1((f.f || 0) * k), c: r1((f.c || 0) * k) });
+          $('#bPick').innerHTML = ''; q.value = ''; upd(); q.focus();
+        });
+      });
+    } else if (sub === 'my') {
+      const mine = S.favs.filter(f => ftype(f) === 'item' || (!isR && ftype(f) === 'recipe')).slice().reverse();
+      bx.innerHTML = mine.length ? `<div class="results" id="bRes" style="max-height:34vh">${mine.map(f => `<div class="res" data-fav="${f.id}"><div class="n">${ftype(f) === 'recipe' ? '<span class="badge recipe">レシピ</span> ' : ''}${esc(f.name)}</div><div class="m">${pfcLine(f)}${ftype(f) === 'recipe' ? '（1人前）' : ''}</div></div>`).join('')}</div>` : `<div class="empty">マイメニューに単品がまだありません。</div>`;
+      const r0el = $('#bRes');
+      if (r0el) r0el.addEventListener('click', e => {
+        const r = e.target.closest('[data-fav]'); if (!r) return;
+        const f = S.favs.find(x => x.id === r.dataset.fav); if (!f) return;
+        push({ name: ftype(f) === 'recipe' ? `${f.name}（1人前）` : f.name, kcal: num(f.kcal), p: num(f.p), f: num(f.f), c: num(f.c) });
+      });
+    } else {
+      bx.innerHTML = `<label class="f">名前<input id="bmName" placeholder="例：カレールウ 2皿分"></label>
+        <div class="grid2"><label class="f">量 (g・任意)<input id="bmG" type="number" inputmode="decimal"></label><label class="f">カロリー (kcal)<input id="bmK" type="number" inputmode="decimal"></label></div>
+        <div class="grid3"><label class="f">P (g)<input id="bmP" type="number" inputmode="decimal"></label><label class="f">F (g)<input id="bmF" type="number" inputmode="decimal"></label><label class="f">C (g)<input id="bmC" type="number" inputmode="decimal"></label></div>
+        <button class="primary" id="bmAdd" style="width:100%">足す</button>`;
+      $('#bmAdd').addEventListener('click', () => {
+        const k = num($('#bmK').value); if (k == null) { toast('カロリーを入れてください'); return; }
+        push({ name: $('#bmName').value.trim() || '材料', grams: num($('#bmG').value) || undefined, kcal: k, p: num($('#bmP').value), f: num($('#bmF').value), c: num($('#bmC').value) });
+        ['#bmName', '#bmG', '#bmK', '#bmP', '#bmF', '#bmC'].forEach(id => $(id).value = '');
+      });
+    }
+  };
+  $('#bSeg').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { sub = b.dataset.t; body(); } });
+  body(); list();
+  const after = () => { closeModal(); if (back) openMealModal(back, 'fav', kind); else render(); };
+  $('#bSave').addEventListener('click', () => {
+    const name = $('#bName').value.trim();
+    if (!name) { toast('名前を入れてください'); return; }
+    if (!B.items.length) { toast(`${isR ? '材料' : '品'}を1つ以上足してください`); return; }
+    const t = sumItems(B.items);
+    let rec;
+    if (isR) { const sv = num($('#bServ').value) || 1; rec = Object.assign({ type: 'recipe', name, servings: sv, ings: B.items }, roundT({ kcal: t.kcal / sv, p: t.p / sv, f: t.f / sv, c: t.c / sv })); }
+    else rec = Object.assign({ type: 'set', name, items: B.items }, roundT(t));
+    if (fav) Object.assign(fav, rec); else S.favs.push(Object.assign({ id: uid() }, rec));
+    save(); toast(isR ? 'レシピを保存しました' : 'セットを保存しました'); after();
+  });
+  if (fav) $('#bDel').addEventListener('click', () => {
+    if (!confirm(`「${fav.name}」を削除しますか？`)) return;
+    S.favs = S.favs.filter(x => x !== fav); save(); toast('削除しました'); after();
+  });
+}
+
 // ===== AI に聞く =====
 // アプリからは AI を直接呼ばない。質問文や写真を、ユーザーが選んだ AI のアプリ・サイトに渡し、答えを貼り付けてもらう。
 // 外に出るのは、ユーザーがボタンを押したときの食品名か写真だけ（体重などの記録は渡さない）。
@@ -491,20 +658,25 @@ function parseAi(text, fallback) {
 }
 function renderAiTab(box) {
   const name = AI_NAME; AI_NAME = '';
-  box.innerHTML = `<div class="muted" style="margin-bottom:8px">成分表にない料理や市販品は、ふだん使っている AI に聞けます。AI に渡るのは、入力した食品名か選んだ写真だけです。送り先：<b>${esc(aiLabel())}</b>（設定で変えられます）</div>
-    <label class="f">食品名・商品名（写真のときはメモとして添えます）<input id="aName" value="${esc(name)}" placeholder="例：セブンのサラダチキン、プロテイン1杯"></label>
-    <div class="row wrap">
-      <button class="primary" id="aAskText">💬 文字で聞く</button>
-      <button id="aAskPhoto">📷 写真で聞く</button>
+  const photoNow = AI_PHOTO; AI_PHOTO = false;
+  box.innerHTML = `<div class="step"><b>① AI に聞く</b>
+      <div class="quick two" style="margin-top:6px">
+        <button id="aAskPhoto"><span class="ic">📷</span>写真で聞く</button>
+        <button id="aAskText"><span class="ic">💬</span>名前で聞く</button>
+      </div>
+      <label class="f" style="margin-top:8px">食品名・商品名（写真のときはメモとして添えます）<input id="aName" value="${esc(name)}" placeholder="例：セブンのサラダチキン、プロテイン1杯"></label>
+      <input type="file" id="aPhoto" accept="image/*" hidden>
+      <div id="aPhotoBox"></div>
+      <div class="muted">送り先：<b>${esc(aiLabel())}</b>（設定で変えられます）。AI に渡るのは、入れた名前か選んだ写真だけです。</div>
     </div>
-    <input type="file" id="aPhoto" accept="image/*" hidden>
-    <div id="aPhotoBox"></div>
-    <h2 style="margin-top:14px">AI の答えを貼り付け</h2>
-    <textarea id="aAns" placeholder="AI の答えを全部コピーして、ここに貼り付け"></textarea>
-    <div class="row" style="margin-top:6px"><button id="aPaste">📋 貼り付け</button><span class="muted">「${esc(AI_FORMAT.split(' / ')[2])}」のような行を読み取ります</span></div>
+    <div class="step"><b>② AI の答えをコピーして、ここに貼り付け</b>
+      <textarea id="aAns" placeholder="AI の答えを全部コピーして、ここに貼り付け" style="margin-top:6px"></textarea>
+      <button id="aPaste" style="width:100%;margin-top:6px">📋 コピーした答えを貼り付け</button>
+    </div>
     <div id="aItems"></div>`;
   $('#aAskText').addEventListener('click', () => { const n = $('#aName').value.trim(); if (!n) { toast('食品名を入れてください'); return; } askText(n); });
   $('#aAskPhoto').addEventListener('click', () => $('#aPhoto').click());
+  if (photoNow) $('#aPhoto').click();
   $('#aPhoto').addEventListener('change', e => {
     const f = e.target.files[0]; if (!f) return;
     const url = URL.createObjectURL(f);
@@ -518,10 +690,10 @@ function renderAiTab(box) {
     const box2 = $('#aItems');
     if (!$('#aAns').value.trim()) { box2.innerHTML = ''; return; }
     if (!items.length) { box2.innerHTML = `<div class="alert" style="margin-top:8px">カロリーの行が見つかりませんでした。AI の答えの最後に「${esc(AI_FORMAT)}」の形の行があるか確かめてください。</div>`; return; }
-    box2.innerHTML = `<div class="picked">${items.map((it, i) => `<label class="item" style="cursor:pointer"><input type="checkbox" data-i="${i}" checked style="width:auto">
+    box2.innerHTML = `<div class="picked"><b>③ 追加する物を選ぶ</b>${items.map((it, i) => `<label class="item" style="cursor:pointer"><input type="checkbox" data-i="${i}" checked style="width:auto">
         <div class="nm"><div>${esc(it.name)}</div><div class="muted">P ${it.p ?? '-'} F ${it.f ?? '-'} C ${it.c ?? '-'}</div></div><div class="kc">${fmt(it.kcal)}</div></label>`).join('')}
       <div class="muted" style="margin:6px 0">AI の値は推定です。ずれていそうなら、追加したあとにタップして直せます。</div>
-      <label class="row" style="font-size:14px;margin-bottom:8px"><input type="checkbox" id="aFav" style="width:auto" checked> よく食べる物にも登録</label>
+      <label class="row" style="font-size:14px;margin-bottom:8px"><input type="checkbox" id="aFav" style="width:auto" checked> マイメニューにも保存</label>
       <button class="primary" id="aAdd" style="width:100%">チェックした物を追加</button></div>`;
     $('#aAdd').addEventListener('click', () => {
       const pick = [...box2.querySelectorAll('[data-i]')].filter(c => c.checked).map(c => items[c.dataset.i]);
@@ -544,11 +716,11 @@ function addMeal(items, fav) {
     if (fav) {
       // 同じ名前・同じカロリーの物がすでにあれば、二重に登録しない
       const name = item.grams ? `${item.name} ${item.grams}g` : item.name;
-      if (!S.favs.some(f => f.name === name && num(f.kcal) === num(item.kcal)))
+      if (!S.favs.some(f => (f.type || 'item') === 'item' && f.name === name && num(f.kcal) === num(item.kcal)))
         S.favs.push({ id: uid(), name, kcal: item.kcal, p: item.p, f: item.f, c: item.c });
     }
   });
-  save(); closeModal(); render(); toast(fav ? '追加して、よく食べる物にも登録しました' : '追加しました');
+  save(); closeModal(); render(); toast(fav ? '追加して、マイメニューにも保存しました' : '追加しました');
 }
 function openEditMeal(id) {
   const d = day(CUR); const m = d && d.meals.find(x => x.id === id); if (!m) return;
@@ -805,9 +977,14 @@ function renderSettings() {
   <button class="primary" id="sSave" style="width:100%;margin-bottom:10px">保存</button>
   <div class="card" id="calcPv"></div>`;
 
-  h += `<div class="card"><h2>よく食べる物</h2>`;
-  if (!S.favs.length) h += `<div class="empty">まだありません。食事を追加するときに登録できます。</div>`;
-  S.favs.forEach(f => { h += `<div class="item"><div class="nm"><div>${esc(f.name)}</div><div class="muted">${fmt(f.kcal)}kcal ・ P ${r1(num(f.p) || 0)} F ${r1(num(f.f) || 0)} C ${r1(num(f.c) || 0)}</div></div><button class="icon" data-delfav="${f.id}" aria-label="削除">✕</button></div>`; });
+  h += `<div class="card"><h2>マイメニュー（単品・セット・レシピ）</h2>
+    <div class="row" style="margin-bottom:6px"><button class="small" id="sNewSet" style="flex:1">＋ セットを作る</button><button class="small" id="sNewRecipe" style="flex:1">＋ レシピを作る</button></div>`;
+  if (!S.favs.length) h += `<div class="empty">まだありません。検索・AI・手入力で追加した物は、自動でここに保存されます。</div>`;
+  S.favs.slice().reverse().forEach(f => {
+    const t = ftype(f);
+    h += `<div class="item"><div class="nm"><div>${t !== 'item' ? `<span class="badge ${t}">${FAV_TYPES[t]}</span> ` : ''}${esc(f.name)}</div><div class="muted">${favSub(f)}</div></div>
+      ${t !== 'item' ? `<button class="small" data-editfav="${f.id}">直す</button>` : ''}<button class="icon" data-delfav="${f.id}" aria-label="削除">✕</button></div>`;
+  });
   h += `</div>`;
 
   h += `<div class="card"><h2>AI に聞く</h2>
@@ -851,8 +1028,13 @@ function renderSettings() {
   });
   $('#view').querySelectorAll('[data-delfav]').forEach(b => b.addEventListener('click', () => {
     const f = S.favs.find(x => x.id === b.dataset.delfav);
-    if (f && confirm(`「${f.name}」をよく食べる物から外しますか？`)) { S.favs = S.favs.filter(x => x !== f); save(); renderSettings(); }
+    if (f && confirm(`「${f.name}」をマイメニューから外しますか？`)) { S.favs = S.favs.filter(x => x !== f); save(); renderSettings(); }
   }));
+  $('#view').querySelectorAll('[data-editfav]').forEach(b => b.addEventListener('click', () => {
+    const f = S.favs.find(x => x.id === b.dataset.editfav); if (f) openBuilder(ftype(f), f);
+  }));
+  $('#sNewSet').addEventListener('click', () => openBuilder('set'));
+  $('#sNewRecipe').addEventListener('click', () => openBuilder('recipe'));
   $('#sAi').addEventListener('change', e => { S.ai = e.target.value; save(); toast('保存しました'); });
   $('#dExport').addEventListener('click', exportJson);
   $('#dImport').addEventListener('click', () => $('#fJson').click());
@@ -860,7 +1042,7 @@ function renderSettings() {
   $('#fJson').addEventListener('change', e => { const f = e.target.files[0]; if (f) importJson(f); e.target.value = ''; });
   $('#fCsv').addEventListener('change', e => { const f = e.target.files[0]; if (f) importCsv(f); e.target.value = ''; });
   $('#dClear').addEventListener('click', () => {
-    if (!confirm('この端末のすべての記録・設定・よく食べる物を削除します。元に戻せません。先に「書き出し」をしておくと安全です。削除しますか？')) return;
+    if (!confirm('この端末のすべての記録・設定・マイメニューを削除します。元に戻せません。先に「書き出し」をしておくと安全です。削除しますか？')) return;
     S = blank(); save(); renderSettings(); toast('削除しました');
   });
 }

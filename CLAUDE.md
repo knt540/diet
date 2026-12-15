@@ -63,8 +63,12 @@ P はたんぱく質（PROT-）、F は脂質（FAT-）、C は炭水化物（CH
   days:{ 'YYYY-MM-DD':{ weight, bf, muscle, waist, steps, note,
          meals:[{id, slot:'朝'|'昼'|'夜'|'間食', name, grams, kcal, p, f, c}],
          ex:[{id, name, mets, min, kcal}] } },
-  favs:[{id, name, kcal, p, f, c}] }
+  favs:[ {id, name, kcal, p, f, c}                                   // 単品（type なし）
+       | {id, type:'set', name, items:[食品…], kcal, p, f, c}         // セット：合計値。追加すると items をそれぞれ記録
+       | {id, type:'recipe', name, servings, ings:[材料…], kcal, p, f, c} ], // レシピ：1人前の値
+  ai:'share'|'gemini'|'chatgpt'|'claude' }
 ```
+画面上は「マイメニュー」と呼ぶ（単品・セット・レシピ）。検索・AI・手入力で追加した物は、既定でマイメニューに保存する（同じ名前・同じ kcal の単品は二重に保存しない）。
 
 ## 動作確認
 ローカルでは `python -m http.server 8770`（`.claude/launch.json` の `diet`）で開く。
