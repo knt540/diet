@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#10b981">
+<meta name="description" content="摂取と消費のカロリー収支を記録するダイエット用アプリ。データは端末の中だけに保存します。">
+<title>カロリー収支ノート</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<style>
+  :root{ --bg:#f4f6f9; --card:#fff; --ink:#1e293b; --sub:#64748b; --line:#e2e8f0; --acc:#10b981; --acc2:#059669; --bad:#ef4444; --warn:#f59e0b; }
+  *{box-sizing:border-box}
+  html,body{margin:0}
+  body{font-family:"Hiragino Sans","Noto Sans JP","Segoe UI","Meiryo",sans-serif;background:var(--bg);color:var(--ink);font-size:15px;
+       padding:0 0 calc(70px + env(safe-area-inset-bottom));-webkit-tap-highlight-color:transparent}
+  main{max-width:720px;margin:0 auto;padding:12px}
+  h1{font-size:18px;margin:4px 0 10px}
+  h2{font-size:15px;margin:0 0 8px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin-bottom:10px}
+  .muted{color:var(--sub);font-size:12px}
+  .row{display:flex;align-items:center;gap:8px}
+  .between{justify-content:space-between}
+  .wrap{flex-wrap:wrap}
+  button{font:inherit;border:1px solid var(--line);background:#fff;border-radius:10px;padding:8px 12px;color:var(--ink);cursor:pointer}
+  button.primary{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:600}
+  button.danger{color:var(--bad);border-color:#fecaca}
+  button.small{padding:4px 10px;font-size:13px}
+  button.icon{border:none;background:none;padding:6px 8px;font-size:18px;line-height:1}
+  button:disabled{opacity:.4}
+  input,select,textarea{font:inherit;border:1px solid var(--line);border-radius:8px;padding:8px;background:#fff;color:var(--ink);width:100%}
+  textarea{min-height:60px;resize:vertical}
+  label.f{display:block;font-size:12px;color:var(--sub);margin-bottom:8px}
+  label.f>input,label.f>select{margin-top:3px}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px}
+
+  /* 日付バー */
+  .datebar{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
+  .datebar .d{font-size:17px;font-weight:700;text-align:center;flex:1}
+  .datebar input[type=date]{width:auto;border:none;background:none;font-weight:700;font-size:17px;text-align:center}
+
+  /* 収支サマリー */
+  .big{font-size:34px;font-weight:800;line-height:1.1}
+  .big small{font-size:14px;font-weight:600;color:var(--sub)}
+  .good{color:var(--acc2)} .bad{color:var(--bad)} .warn{color:var(--warn)}
+  .sumgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-top:10px;text-align:center}
+  .sumgrid div{background:#f8fafc;border-radius:8px;padding:6px 4px}
+  .sumgrid b{display:block;font-size:17px}
+  .sumgrid span{font-size:11px;color:var(--sub)}
+  .meter{height:10px;background:#e2e8f0;border-radius:999px;overflow:hidden;margin-top:8px}
+  .meter>div{height:100%;background:var(--acc);border-radius:999px}
+  .meter.over>div{background:var(--bad)}
+  .alert{background:#fff7ed;border:1px solid #fed7aa;color:#9a3412;border-radius:10px;padding:8px 10px;font-size:13px;margin-bottom:10px}
+
+  /* 食事・運動リスト */
+  .slot{margin-top:8px}
+  .slot-h{display:flex;justify-content:space-between;align-items:center;font-weight:700;font-size:14px;border-bottom:1px solid var(--line);padding:4px 0}
+  .item{display:flex;align-items:center;gap:8px;padding:7px 0;border-bottom:1px dashed var(--line)}
+  .item .nm{flex:1;min-width:0}
+  .item .nm div{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .item .kc{font-weight:700;white-space:nowrap}
+  .empty{color:#94a3b8;font-size:13px;padding:6px 0}
+
+  /* 下のタブ */
+  nav.tabs{position:fixed;left:0;right:0;bottom:0;background:#fff;border-top:1px solid var(--line);display:flex;padding-bottom:env(safe-area-inset-bottom);z-index:50}
+  nav.tabs button{flex:1;border:none;border-radius:0;background:none;padding:8px 0 10px;font-size:11px;color:var(--sub)}
+  nav.tabs button .ic{display:block;font-size:20px;margin-bottom:1px}
+  nav.tabs button.on{color:var(--acc2);font-weight:700}
+
+  /* モーダル */
+  .modal{position:fixed;inset:0;background:rgba(15,23,42,.45);display:flex;align-items:flex-end;justify-content:center;z-index:100}
+  .sheet{background:#fff;width:100%;max-width:720px;max-height:92vh;overflow:auto;border-radius:16px 16px 0 0;padding:14px 14px calc(16px + env(safe-area-inset-bottom))}
+  .seg{display:flex;background:#f1f5f9;border-radius:10px;padding:3px;margin-bottom:10px}
+  .seg button{flex:1;border:none;background:none;padding:7px 4px;font-size:13px;border-radius:8px}
+  .seg button.on{background:#fff;font-weight:700;box-shadow:0 1px 3px rgba(0,0,0,.1)}
+  .results{max-height:46vh;overflow:auto;border:1px solid var(--line);border-radius:10px;margin-top:8px}
+  .res{padding:9px 10px;border-bottom:1px solid var(--line);cursor:pointer}
+  .res:active{background:#f0fdf4}
+  .res .n{font-size:14px}
+  .res .m{font-size:12px;color:var(--sub)}
+  .picked{background:#f0fdf4;border:1px solid #bbf7d0;border-radius:10px;padding:10px;margin-top:8px}
+
+  /* ダッシュボード */
+  .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;margin-bottom:10px}
+  .kpi{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 12px}
+  .kpi .label{font-size:12px;color:var(--sub)}
+  .kpi .value{font-size:22px;font-weight:700;margin-top:2px}
+  .kpi .value small{font-size:12px;color:var(--sub);font-weight:400}
+  .kpi .delta{font-size:11px;margin-top:2px;color:var(--sub)}
+  .delta.down{color:#10b981}.delta.up{color:#ef4444}
+  .progress-title{font-size:13px;color:var(--sub);margin-bottom:8px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}
+  .bar{height:14px;background:#e2e8f0;border-radius:999px;overflow:hidden;margin-bottom:6px}
+  .bar>div{height:100%;background:linear-gradient(90deg,#34d399,#10b981);border-radius:999px;transition:width .5s}
+  canvas{width:100%;height:220px;display:block;touch-action:pan-y}
+  .hist .day{display:flex;justify-content:space-between;align-items:center;padding:10px 2px;border-bottom:1px solid var(--line);cursor:pointer}
+  .hist .day:active{background:#f8fafc}
+  footer.src{color:var(--sub);font-size:11px;line-height:1.7;margin-top:14px}
+  .toast{position:fixed;left:50%;bottom:calc(84px + env(safe-area-inset-bottom));transform:translateX(-50%);background:rgba(15,23,42,.9);color:#fff;padding:8px 14px;border-radius:999px;font-size:13px;z-index:200}
+  [hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main id="view"></main>
+
+<nav class="tabs" id="tabs">
+  <button data-tab="today"><span class="ic">🍽️</span>記録</button>
+  <button data-tab="dash"><span class="ic">📊</span>グラフ</button>
+  <button data-tab="hist"><span class="ic">🗓️</span>履歴</button>
+  <button data-tab="settings"><span class="ic">⚙️</span>設定</button>
+</nav>
+
+<div id="modal" class="modal" hidden><div class="sheet" id="sheet"></div></div>
+<div id="toast" class="toast" hidden></div>
+
+<script src="app.js"></script>
+</body>
+</html>
