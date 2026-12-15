@@ -1,7 +1,7 @@
 'use strict';
 /* カロリー収支ノート — データはすべて端末内（localStorage）に保存し、外部には送らない。 */
 
-const APP_VERSION = 'v9';   // sw.js の CACHE とそろえる
+const APP_VERSION = 'v10';   // sw.js の CACHE とそろえる
 // ===== 保存 =====
 const KEY = 'diet.v1';
 const SLOTS = ['朝', '昼', '夜', '間食', 'その他'];
@@ -673,10 +673,30 @@ async function gemCandidates(key) {
   if (!out.length) throw new Error('この API キーで使える Gemini のモデルが見つかりませんでした。');
   return [...new Set(out)].slice(0, 5);
 }
+// エラーの中身を読む。429 のときは、どの上限か（quotaId・上限値）と、何秒待てばよいか（retryDelay）も取る
 async function gemRead(r) {
-  let msg = '';
-  try { const j = await r.json(); msg = (j.error && j.error.message) || ''; } catch (e) {}
-  return { ok: false, status: r.status, msg };
+  let msg = '', quota = [], retry = 0;
+  try {
+    const j = await r.json(), er = j.error || {};
+    msg = er.message || '';
+    (er.details || []).forEach(d => {
+      if (/QuotaFailure/.test(d['@type'] || '')) (d.violations || []).forEach(v => quota.push({ id: v.quotaId || v.quotaMetric || '', value: v.quotaValue }));
+      if (/RetryInfo/.test(d['@type'] || '')) retry = parseFloat(d.retryDelay) || 0;
+    });
+    if (!retry) { const m = /retry in ([\d.]+)s/i.exec(msg); if (m) retry = parseFloat(m[1]); }
+  } catch (e) {}
+  return { ok: false, status: r.status, msg, quota, retry };
+}
+// 429 の理由を日本語で短く
+function quotaText(r) {
+  const q = r.quota || [];
+  if (q.some(v => String(v.value) === '0')) return '無料枠では使えません（上限 0）';
+  const v = q[0];
+  if (v) {
+    const per = /PerMinute|per_minute/i.test(v.id) ? '1分あたり' : /PerDay|per_day/i.test(v.id) ? '1日あたり' : '';
+    return `${per}の上限${v.value ? '（' + v.value + '回）' : ''}に達しました${r.retry ? '。あと約' + Math.ceil(r.retry) + '秒で使えます' : ''}`;
+  }
+  return r.retry ? `上限に達しました。あと約${Math.ceil(r.retry)}秒で使えます` : '上限に達しました';
 }
 function gemError(status, msg) {
   if (status === 400 && /api key/i.test(msg)) return new Error('API キーが正しくありません。設定で入れ直してください。');
@@ -711,18 +731,28 @@ async function gemRun(key, parts, onStep) {
   (await gemCandidates(key)).forEach(m => combos.push([m, true], [m, false]));
   const seen = new Set(), list = [];
   combos.forEach(([m, sr]) => { const id = m + '|' + (sr ? 1 : 0); if (!seen.has(id)) { seen.add(id); list.push([m, sr, id]); } });
-  let last = null, n = 0;
-  for (const [m, sr, id] of list.slice(0, 5)) {
+  let last = null, n = 0; const why = [];
+  for (const [m, sr, id] of list.slice(0, 6)) {
     n++;
     if (onStep) onStep(`${m}${sr ? '（Google 検索あり）' : ''}で調べています（${n}回目）`);
     const r = await gemCall(key, m, parts, sr);
     if (r.ok && r.text) { localStorage.setItem(GEM_MODEL, id); return { text: r.text, model: m, search: sr }; }
     last = r.ok ? { status: 200, msg: '答えが空でした' } : r;
+    if (!r.ok && r.status === 429) {
+      why.push(`${m}${sr ? '（検索あり）' : ''}：${quotaText(r)}`);
+      // 1分あたりの上限なら、ほかを試しても同じなので待ってもらう
+      const q = r.quota || [];
+      if (q.some(v => /PerMinute|per_minute/i.test(v.id) && String(v.value) !== '0')) break;
+    }
     if (!r.ok && ((r.status === 400 && /api key/i.test(r.msg)) || r.status === 403)) throw gemError(r.status, r.msg);
     if (!r.ok && ![429, 404, 400, 500, 503, 'timeout', 'network'].includes(r.status)) throw gemError(r.status, r.msg);
     if (id === saved.join('|')) localStorage.removeItem(GEM_MODEL);
   }
-  if (last && last.status === 429) throw new Error('Gemini の無料枠で使えるモデルが見つからないか、利用上限に達しています。少し時間をおいて試すか、Google AI Studio で利用状況を確認してください。' + (last.msg ? '（Google から：' + last.msg.slice(0, 200) + '）' : ''));
+  if (last && last.status === 429) {
+    const zero = why.length && why.every(w => /上限 0/.test(w));
+    throw new Error((zero ? 'この API キーでは、Gemini の無料枠が使えないようです。Google AI Studio の「API キー」の画面で、プラン（Free / 有料）や利用状況を確かめてください。'
+      : 'Gemini の利用上限に達しました。少し時間をおいてから試してください。') + '\n' + why.join('\n'));
+  }
   if (last && (last.status === 'timeout' || last.status === 'network')) throw new Error(`Gemini から返事がありませんでした（${last.msg}）。電波のよい所で、もう一度試してください。`);
   throw gemError(last ? last.status : 0, last ? last.msg : '');
 }
@@ -787,7 +817,7 @@ function renderAiTab(box) {
   const runGem = async args => {
     busy(true); GEM_ABORT = new Set();
     try { $('#aAns').value = await gemAsk(args, msg => { const el = $('#aStep'); if (el) el.textContent = msg; }); busy(false); show(); }
-    catch (e) { busy(false); if ($('#aItems')) $('#aItems').innerHTML = `<div class="alert" style="margin-top:8px">${esc(e.message)}</div>`; }
+    catch (e) { busy(false); if ($('#aItems')) $('#aItems').innerHTML = `<div class="alert" style="margin-top:8px;white-space:pre-line">${esc(e.message)}</div>`; }
     finally { GEM_ABORT = null; }
   };
   if ($('#aOuter')) $('#aOuter').addEventListener('click', () => { outer = true; $('#aOuter').textContent = `このあとは ${aiLabel()} で聞きます`; $('#aOuter').disabled = true; $('#aPasteBox').open = true; });
@@ -1126,7 +1156,7 @@ function renderSettings() {
         ・キーはこの端末にだけ保存し、「書き出し」のファイルにも含めません。
       </div>
       <input id="gKey" type="password" autocomplete="off" placeholder="API キーを貼り付け" value="${esc(gemKey())}">
-      <div class="row" style="margin-top:6px"><button class="primary small" id="gSave">保存して確かめる</button>${gemKey() ? '<button class="small danger" id="gDel">キーを消す</button>' : ''}<span class="muted" id="gMsg"></span></div>
+      <div class="row" style="margin-top:6px"><button class="primary small" id="gSave">保存して確かめる</button>${gemKey() ? '<button class="small danger" id="gDel">キーを消す</button>' : ''}</div><div class="muted" id="gMsg" style="white-space:pre-line;margin-top:6px"></div><div></div>
     </details>
   </div>`;
   h += `<div class="card"><h2>データ（機種変更・バックアップ）</h2>
