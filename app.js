@@ -1,6 +1,7 @@
 'use strict';
 /* カロリー収支ノート — データはすべて端末内（localStorage）に保存し、外部には送らない。 */
 
+const APP_VERSION = 'v9';   // sw.js の CACHE とそろえる
 // ===== 保存 =====
 const KEY = 'diet.v1';
 const SLOTS = ['朝', '昼', '夜', '間食', 'その他'];
@@ -1201,7 +1202,7 @@ function fillStart() {
   if (g.startBf == null) { const b = ds.filter(d => d >= g.startDate).map(d => S.days[d].bf).find(v => v != null); if (b != null) g.startBf = b; }
 }
 function sourceNote() {
-  return `<footer class="src">食品データ：日本食品標準成分表（八訂）増補2023年から引用（文部科学省）。<br>数値は目安です。データはこの端末の中だけに保存されます。</footer>`;
+  return `<footer class="src">食品データ：日本食品標準成分表（八訂）増補2023年から引用（文部科学省）。<br>数値は目安です。データはこの端末の中だけに保存されます。<br>版：${APP_VERSION}</footer>`;
 }
 
 // ===== 書き出し・読み込み =====
@@ -1267,6 +1268,15 @@ async function importCsv(file) {
 
 // ===== 起動 =====
 go(profileReady() ? 'today' : 'settings');
+// 新しい版を見つけたら入れ替えて読み込み直す（開き直したときにも確かめる）
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-  navigator.serviceWorker.register('sw.js').catch(() => {});
+  const hadController = !!navigator.serviceWorker.controller;
+  let reloading = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || reloading || !$('#modal').hidden) return;   // 入力の途中では読み込み直さない
+    reloading = true; location.reload();
+  });
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(reg => {
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update().catch(() => {}); });
+  }).catch(() => {});
 }
