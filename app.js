@@ -7,7 +7,7 @@ const SLOTS = ['朝', '昼', '夜', '間食', 'その他'];
 let S = load();
 
 function blank() {
-  return { version: 1, profile: {}, goal: { pace: 0.25 }, days: {}, favs: [] };
+  return { version: 1, profile: {}, goal: { pace: 0.25 }, days: {}, favs: [], ai: 'share' };
 }
 function load() {
   try {
@@ -21,7 +21,7 @@ function load() {
 function migrate(d) {
   const b = blank();
   d = Object.assign(b, d || {});
-  d.profile = d.profile || {}; d.goal = d.goal || { pace: 0.25 }; d.days = d.days || {}; d.favs = d.favs || [];
+  d.profile = d.profile || {}; d.goal = d.goal || { pace: 0.25 }; d.days = d.days || {}; d.favs = d.favs || []; d.ai = d.ai || 'share';
   // version 1 が最初の形。形を変えたらここで読み替える。
   d.version = 1;
   return d;
@@ -312,13 +312,13 @@ $('#modal').addEventListener('click', e => { if (e.target.id === 'modal' || e.ta
 
 function slotSelect(sel) { return `<select id="mSlot">${SLOTS.map(s => `<option ${s === sel ? 'selected' : ''}>${s}</option>`).join('')}</select>`; }
 
-let MEAL_TAB = 'search', MANUAL_NAME = '';
+let MEAL_TAB = 'search', MANUAL_NAME = '', AI_NAME = '';
 function openMealModal(slot) {
   slot = slot || defaultSlot();
   const html = `<div class="row between"><h2>食事を追加</h2><button class="icon" data-close aria-label="閉じる">✕</button></div>
     <label class="f">区分${slotSelect(slot)}</label>
     <div class="seg" id="mSeg">
-      <button data-t="search">食品を検索</button><button data-t="fav">よく食べる物</button><button data-t="manual">手入力</button>
+      <button data-t="search">検索</button><button data-t="fav">よく食べる</button><button data-t="ai">AIに聞く</button><button data-t="manual">手入力</button>
     </div>
     <div id="mBody"></div>`;
   openModal(html);
@@ -338,7 +338,9 @@ function mealTab() {
     q.addEventListener('input', () => {
       if (!FOODS) { loadFoods().then(() => q.dispatchEvent(new Event('input'))).catch(() => {}); return; }
       const list = searchFoods(q.value), word = q.value.trim();
-      const manual = word ? `<div class="res" data-manual="1" style="background:#f8fafc"><div class="n">✏️ 「${esc(word)}」を手入力で登録</div>
+      const manual = word ? `<div class="res" data-ai="1" style="background:#f8fafc"><div class="n">🤖 「${esc(word)}」を AI に聞く</div>
+        <div class="m">ふだん使っている AI（${esc(aiLabel())}）で調べて、答えを貼り付けて追加できます</div></div>
+        <div class="res" data-manual="1" style="background:#f8fafc"><div class="n">✏️ 「${esc(word)}」を手入力で登録</div>
         <div class="m">商品のラベルの値（1食分）を入れて、よく食べる物に登録できます</div></div>` : '';
       $('#res').innerHTML = (list.length ? list.map(f => `<div class="res" data-fid="${f.id}"><div class="n">${esc(f.name)}</div>
         <div class="m">100gあたり ${f.kcal}kcal ・ P ${f.p ?? '-'} F ${f.f ?? '-'} C ${f.c ?? '-'}</div></div>`).join('')
@@ -346,11 +348,14 @@ function mealTab() {
     });
     $('#res').addEventListener('click', e => {
       if (e.target.closest('[data-manual]')) { MANUAL_NAME = $('#q').value.trim(); MEAL_TAB = 'manual'; mealTab(); return; }
+      if (e.target.closest('[data-ai]')) { AI_NAME = $('#q').value.trim(); MEAL_TAB = 'ai'; mealTab(); return; }
       const r = e.target.closest('[data-fid]'); if (!r) return;
       const f = FOODS.find(x => x.id === r.dataset.fid); if (f) pickFood(f);
     });
+  } else if (MEAL_TAB === 'ai') {
+    renderAiTab(box);
   } else if (MEAL_TAB === 'fav') {
-    if (!S.favs.length) { box.innerHTML = `<div class="empty">まだ登録がありません。検索や手入力で追加するときに「よく食べる物にも登録」を選ぶと、ここに出ます。</div>`; return; }
+    if (!S.favs.length) { box.innerHTML = `<div class="empty">まだ登録がありません。検索・AI・手入力で追加した物は、自動でここに保存されます（追加するときにチェックを外すと保存しません）。</div>`; return; }
     box.innerHTML = `<div id="picked"></div><div class="results" id="res">${S.favs.map(f => `<div class="res" data-fav="${f.id}"><div class="n">${esc(f.name)}</div>
       <div class="m">${fmt(f.kcal)}kcal ・ P ${r1(num(f.p) || 0)} F ${r1(num(f.f) || 0)} C ${r1(num(f.c) || 0)}</div></div>`).join('')}</div>`;
     $('#res').addEventListener('click', e => {
@@ -365,7 +370,7 @@ function mealTab() {
       <div class="grid3"><label class="f">P たんぱく質 (g)<input id="mP" type="number" inputmode="decimal"></label>
       <label class="f">F 脂質 (g)<input id="mF" type="number" inputmode="decimal"></label>
       <label class="f">C 炭水化物 (g)<input id="mC" type="number" inputmode="decimal"></label></div>
-      <label class="row" style="font-size:14px;margin:4px 0 10px"><input type="checkbox" id="mFav" style="width:auto" ${preset ? 'checked' : ''}> よく食べる物にも登録</label>
+      <label class="row" style="font-size:14px;margin:4px 0 10px"><input type="checkbox" id="mFav" style="width:auto" checked> よく食べる物にも登録</label>
       <button class="primary" id="mAdd" style="width:100%">追加</button>`;
     $('#mAdd').addEventListener('click', () => {
       const kcal = num($('#mKcal').value);
@@ -382,7 +387,7 @@ function pickFood(f) {
     <div class="row" style="margin-top:8px"><label class="f" style="flex:1;margin:0">量 (g)<input id="pg" type="number" inputmode="decimal" value="100"></label></div>
     <div class="row wrap" style="margin-top:6px" id="gb">${gramsButtons()}</div>
     <div id="pv" style="margin:8px 0;font-weight:700"></div>
-    <label class="row" style="font-size:14px;margin-bottom:8px"><input type="checkbox" id="pFav" style="width:auto"> よく食べる物にも登録（この量で）</label>
+    <label class="row" style="font-size:14px;margin-bottom:8px"><input type="checkbox" id="pFav" style="width:auto" checked> よく食べる物にも登録（この量で）</label>
     <button class="primary" id="pAdd" style="width:100%">追加</button></div>`;
   const calc = () => {
     const g = num($('#pg').value) || 0, k = g / 100;
@@ -420,14 +425,129 @@ function pickFav(f) {
   });
   calc();
 }
-function addMeal(item, fav) {
+// ===== AI に聞く =====
+// アプリからは AI を直接呼ばない。質問文や写真を、ユーザーが選んだ AI のアプリ・サイトに渡し、答えを貼り付けてもらう。
+// 外に出るのは、ユーザーがボタンを押したときの食品名か写真だけ（体重などの記録は渡さない）。
+const AIS = {
+  share: { label: '共有メニューから選ぶ' },
+  gemini: { label: 'Gemini', url: () => 'https://gemini.google.com/app', prefill: false },
+  chatgpt: { label: 'ChatGPT', url: q => 'https://chatgpt.com/?q=' + encodeURIComponent(q), prefill: true },
+  claude: { label: 'Claude', url: q => 'https://claude.ai/new?q=' + encodeURIComponent(q), prefill: true },
+};
+const aiLabel = () => (AIS[S.ai] || AIS.share).label;
+const AI_FORMAT = '食品: 名前 / 量: 量の目安 / kcal: 数字 / P: 数字 / F: 数字 / C: 数字';
+function textPrompt(name) {
+  return `「${name}」の一般的な1食分のカロリーと PFC（たんぱく質・脂質・炭水化物）を調べてください。市販品なら、メーカーの栄養成分表示の値を優先してください。\n`
+    + `答えの最後に、次の形式で1行だけ書いてください（数字には単位を付けない）。\n${AI_FORMAT}`;
+}
+function photoPrompt(memo) {
+  return `この写真の食事（または栄養成分表示のラベル）のカロリーと PFC（たんぱく質・脂質・炭水化物）を推定してください。${memo ? '内容のメモ：' + memo + '。' : ''}ラベルが写っていれば、その値を使ってください。\n`
+    + `答えの最後に、品目ごとに次の形式で1行ずつ書いてください（数字には単位を付けない。合計の行は不要）。\n${AI_FORMAT}`;
+}
+function copyText(t) { try { return navigator.clipboard.writeText(t).then(() => true, () => false); } catch (e) { return Promise.resolve(false); } }
+function askText(name) {
+  const q = textPrompt(name), ai = AIS[S.ai] || AIS.share;
+  if (!ai.url) {
+    if (navigator.share) { navigator.share({ text: q }).catch(() => {}); return; }
+    copyText(q).then(ok => toast(ok ? '質問文をコピーしました。AI に貼り付けて送ってください' : 'コピーできませんでした'));
+    return;
+  }
+  const p = copyText(q);
+  window.open(ai.url(q), '_blank', 'noopener');
+  p.then(ok => toast(ai.prefill ? `${ai.label} を開きました（質問が入っていなければ貼り付けてください）` : (ok ? `質問文をコピーしました。${ai.label} に貼り付けて送ってください` : `${ai.label} を開きました`)));
+}
+function sharePhoto(file, memo) {
+  const q = photoPrompt(memo);
+  copyText(q);
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    navigator.share({ files: [file], text: q }).catch(() => {});
+  } else {
+    toast('この端末では写真を直接渡せません。質問文をコピーしたので、AI に写真と一緒に送ってください');
+  }
+}
+function parseAi(text, fallback) {
+  const t = String(text).normalize('NFKC').replace(/\*\*|__|`/g, '');
+  const NUM = '(?:約|およそ)?\\s*([\\d,]+(?:\\.\\d+)?)(?:\\s*[〜~\\-–]\\s*([\\d,]+(?:\\.\\d+)?))?';
+  const get = (line, re) => { const m = re.exec(line); if (!m) return null; const a = parseFloat(m[1].replace(/,/g, '')), b = m[2] ? parseFloat(m[2].replace(/,/g, '')) : null; return (b != null && isFinite(b)) ? (a + b) / 2 : a; };
+  const reK1 = new RegExp('kcal\\s*[:=]?\\s*' + NUM, 'i'), reK2 = new RegExp(NUM + '\\s*kcal', 'i');
+  const reP = new RegExp('(?:^|[^A-Za-z])(?:P|たんぱく質|タンパク質|蛋白質)\\s*[:=]?\\s*' + NUM);
+  const reF = new RegExp('(?:^|[^A-Za-z])(?:F|脂質)\\s*[:=]?\\s*' + NUM);
+  const reC = new RegExp('(?:^|[^A-Za-z])(?:C|炭水化物)\\s*[:=]?\\s*' + NUM);
+  const lines = t.split(/\r?\n/).map(l => l.trim()).filter(l => /kcal/i.test(l));
+  const strict = lines.filter(l => /(食品|品目|名前)\s*:/.test(l));
+  const use = strict.length ? strict : lines.slice(-1);
+  const out = [];
+  use.forEach(line => {
+    const kcal = get(line, reK1) ?? get(line, reK2);
+    if (kcal == null) return;
+    const nm = /(?:食品|品目|名前)\s*:\s*([^/|]+)/.exec(line), amt = /量\s*:\s*([^/|]+)/.exec(line);
+    let name = nm ? nm[1].trim() : '';
+    if (/^合計|合計$/.test(name)) return;
+    name = name.replace(/^[-・*\d.)\s]+/, '') || fallback || 'AI の推定';
+    const amount = amt ? amt[1].trim() : '';
+    out.push({ name: amount ? `${name}（${amount}）` : name, kcal: r0(kcal), p: get(line, reP), f: get(line, reF), c: get(line, reC), ai: true });
+  });
+  return out;
+}
+function renderAiTab(box) {
+  const name = AI_NAME; AI_NAME = '';
+  box.innerHTML = `<div class="muted" style="margin-bottom:8px">成分表にない料理や市販品は、ふだん使っている AI に聞けます。AI に渡るのは、入力した食品名か選んだ写真だけです。送り先：<b>${esc(aiLabel())}</b>（設定で変えられます）</div>
+    <label class="f">食品名・商品名（写真のときはメモとして添えます）<input id="aName" value="${esc(name)}" placeholder="例：セブンのサラダチキン、プロテイン1杯"></label>
+    <div class="row wrap">
+      <button class="primary" id="aAskText">💬 文字で聞く</button>
+      <button id="aAskPhoto">📷 写真で聞く</button>
+    </div>
+    <input type="file" id="aPhoto" accept="image/*" hidden>
+    <div id="aPhotoBox"></div>
+    <h2 style="margin-top:14px">AI の答えを貼り付け</h2>
+    <textarea id="aAns" placeholder="AI の答えを全部コピーして、ここに貼り付け"></textarea>
+    <div class="row" style="margin-top:6px"><button id="aPaste">📋 貼り付け</button><span class="muted">「${esc(AI_FORMAT.split(' / ')[2])}」のような行を読み取ります</span></div>
+    <div id="aItems"></div>`;
+  $('#aAskText').addEventListener('click', () => { const n = $('#aName').value.trim(); if (!n) { toast('食品名を入れてください'); return; } askText(n); });
+  $('#aAskPhoto').addEventListener('click', () => $('#aPhoto').click());
+  $('#aPhoto').addEventListener('change', e => {
+    const f = e.target.files[0]; if (!f) return;
+    const url = URL.createObjectURL(f);
+    $('#aPhotoBox').innerHTML = `<div class="picked"><img src="${url}" alt="" style="max-width:100%;max-height:200px;border-radius:8px;display:block;margin-bottom:8px">
+      <button class="primary" id="aSend" style="width:100%">この写真を AI に送る</button>
+      <div class="muted" style="margin-top:4px">共有メニューが開くので、使う AI（Gemini など）を選んでください。</div></div>`;
+    $('#aSend').addEventListener('click', () => sharePhoto(f, $('#aName').value.trim()));
+  });
+  const show = () => {
+    const items = parseAi($('#aAns').value, $('#aName').value.trim());
+    const box2 = $('#aItems');
+    if (!$('#aAns').value.trim()) { box2.innerHTML = ''; return; }
+    if (!items.length) { box2.innerHTML = `<div class="alert" style="margin-top:8px">カロリーの行が見つかりませんでした。AI の答えの最後に「${esc(AI_FORMAT)}」の形の行があるか確かめてください。</div>`; return; }
+    box2.innerHTML = `<div class="picked">${items.map((it, i) => `<label class="item" style="cursor:pointer"><input type="checkbox" data-i="${i}" checked style="width:auto">
+        <div class="nm"><div>${esc(it.name)}</div><div class="muted">P ${it.p ?? '-'} F ${it.f ?? '-'} C ${it.c ?? '-'}</div></div><div class="kc">${fmt(it.kcal)}</div></label>`).join('')}
+      <div class="muted" style="margin:6px 0">AI の値は推定です。ずれていそうなら、追加したあとにタップして直せます。</div>
+      <label class="row" style="font-size:14px;margin-bottom:8px"><input type="checkbox" id="aFav" style="width:auto" checked> よく食べる物にも登録</label>
+      <button class="primary" id="aAdd" style="width:100%">チェックした物を追加</button></div>`;
+    $('#aAdd').addEventListener('click', () => {
+      const pick = [...box2.querySelectorAll('[data-i]')].filter(c => c.checked).map(c => items[c.dataset.i]);
+      if (!pick.length) { toast('追加する物を選んでください'); return; }
+      addMeal(pick.map(({ ai, ...it }) => it), $('#aFav').checked);
+    });
+  };
+  $('#aAns').addEventListener('input', show);
+  $('#aPaste').addEventListener('click', async () => {
+    try { $('#aAns').value = await navigator.clipboard.readText(); show(); }
+    catch (e) { toast('貼り付けできませんでした。入力欄を長押しして貼り付けてください'); }
+  });
+}
+
+function addMeal(items, fav) {
   const slot = $('#mSlot').value;
   const d = day(CUR, true);
-  d.meals.push(Object.assign({ id: uid(), slot }, item));
-  if (fav) {
-    const name = item.grams ? `${item.name} ${item.grams}g` : item.name;
-    S.favs.push({ id: uid(), name, kcal: item.kcal, p: item.p, f: item.f, c: item.c });
-  }
+  [].concat(items).forEach(item => {
+    d.meals.push(Object.assign({ id: uid(), slot }, item));
+    if (fav) {
+      // 同じ名前・同じカロリーの物がすでにあれば、二重に登録しない
+      const name = item.grams ? `${item.name} ${item.grams}g` : item.name;
+      if (!S.favs.some(f => f.name === name && num(f.kcal) === num(item.kcal)))
+        S.favs.push({ id: uid(), name, kcal: item.kcal, p: item.p, f: item.f, c: item.c });
+    }
+  });
   save(); closeModal(); render(); toast(fav ? '追加して、よく食べる物にも登録しました' : '追加しました');
 }
 function openEditMeal(id) {
@@ -690,6 +810,10 @@ function renderSettings() {
   S.favs.forEach(f => { h += `<div class="item"><div class="nm"><div>${esc(f.name)}</div><div class="muted">${fmt(f.kcal)}kcal ・ P ${r1(num(f.p) || 0)} F ${r1(num(f.f) || 0)} C ${r1(num(f.c) || 0)}</div></div><button class="icon" data-delfav="${f.id}" aria-label="削除">✕</button></div>`; });
   h += `</div>`;
 
+  h += `<div class="card"><h2>AI に聞く</h2>
+    <label class="f">使う AI<select id="sAi">${Object.entries(AIS).map(([k, v]) => opt(k, v.label, S.ai)).join('')}</select></label>
+    <div class="muted">成分表にない食品を調べるときに開く AI です。写真で聞くときは、どれを選んでいても共有メニューから送ります。アプリから AI へ記録が送られることはありません。</div>
+  </div>`;
   h += `<div class="card"><h2>データ（機種変更・バックアップ）</h2>
     <div class="muted" style="margin-bottom:8px">データはこの端末のブラウザの中だけにあります。機種変更の前や、ときどき「書き出し」でファイルに保存してください。新しい端末では「読み込み」でそのファイルを選びます。</div>
     <div class="row wrap">
@@ -729,6 +853,7 @@ function renderSettings() {
     const f = S.favs.find(x => x.id === b.dataset.delfav);
     if (f && confirm(`「${f.name}」をよく食べる物から外しますか？`)) { S.favs = S.favs.filter(x => x !== f); save(); renderSettings(); }
   }));
+  $('#sAi').addEventListener('change', e => { S.ai = e.target.value; save(); toast('保存しました'); });
   $('#dExport').addEventListener('click', exportJson);
   $('#dImport').addEventListener('click', () => $('#fJson').click());
   $('#dCsv').addEventListener('click', () => $('#fCsv').click());
