@@ -317,7 +317,7 @@ $('#view').addEventListener('click', e => {
 
 // ===== モーダル =====
 function openModal(html) { $('#sheet').innerHTML = html; $('#modal').hidden = false; document.body.style.overflow = 'hidden'; }
-function closeModal() { $('#modal').hidden = true; $('#sheet').innerHTML = ''; document.body.style.overflow = ''; }
+function closeModal() { if (GEM_ABORT) GEM_ABORT.forEach(f => f()); $('#modal').hidden = true; $('#sheet').innerHTML = ''; document.body.style.overflow = ''; }
 $('#modal').addEventListener('click', e => { if (e.target.id === 'modal' || e.target.closest('[data-close]')) closeModal(); });
 
 function slotSelect(sel) { return `<select id="mSlot">${SLOTS.map(s => `<option ${s === sel ? 'selected' : ''}>${s}</option>`).join('')}</select>`; }
@@ -682,32 +682,47 @@ function gemError(status, msg) {
   if (status === 403) return new Error('この API キーでは Gemini を使えません（権限がありません）。' + (msg ? '（Google から：' + msg.slice(0, 160) + '）' : ''));
   return new Error(`Gemini からエラーが返りました（${status}）${msg ? '：' + msg.slice(0, 200) : ''}`);
 }
+let GEM_ABORT = null;   // 「やめる」用
 async function gemCall(key, model, parts, search) {
   const body = { contents: [{ role: 'user', parts }] };
   if (search) body.tools = [{ google_search: {} }];
-  const r = await fetch(GEM_API + 'models/' + model + ':generateContent', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key }, body: JSON.stringify(body) });
+  const ctl = new AbortController(), limit = search ? 40000 : 30000;
+  const timer = setTimeout(() => ctl.abort('timeout'), limit);
+  const stop = () => ctl.abort('cancel');
+  if (GEM_ABORT) GEM_ABORT.add(stop);
+  let r;
+  try { r = await fetch(GEM_API + 'models/' + model + ':generateContent', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key }, body: JSON.stringify(body), signal: ctl.signal }); }
+  catch (e) {
+    if (ctl.signal.reason === 'cancel') throw new Error('やめました。');
+    if (ctl.signal.aborted) return { ok: false, status: 'timeout', msg: `${limit / 1000}秒たっても返事がありませんでした` };
+    return { ok: false, status: 'network', msg: 'インターネットにつながらないか、通信が切れました' };
+  } finally { clearTimeout(timer); if (GEM_ABORT) GEM_ABORT.delete(stop); }
   if (!r.ok) return gemRead(r);
   const j = await r.json();
   const text = ((j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || []).map(p => p.text || '').join('').trim();
   return { ok: true, text };
 }
 // 前に使えた組み合わせから試し、だめなら「検索あり→なし」「新しいモデル→軽いモデル」の順に試す。使えた組み合わせを覚える
-async function gemRun(key, parts) {
+async function gemRun(key, parts, onStep) {
   const combos = [];
   const saved = (localStorage.getItem(GEM_MODEL) || '').split('|');
   if (saved[0]) combos.push([saved[0], saved[1] !== '0']);
   (await gemCandidates(key)).forEach(m => combos.push([m, true], [m, false]));
-  const seen = new Set(); let last = null;
-  for (const [m, sr] of combos) {
-    const id = m + '|' + (sr ? 1 : 0); if (seen.has(id)) continue; seen.add(id);
+  const seen = new Set(), list = [];
+  combos.forEach(([m, sr]) => { const id = m + '|' + (sr ? 1 : 0); if (!seen.has(id)) { seen.add(id); list.push([m, sr, id]); } });
+  let last = null, n = 0;
+  for (const [m, sr, id] of list.slice(0, 5)) {
+    n++;
+    if (onStep) onStep(`${m}${sr ? '（Google 検索あり）' : ''}で調べています（${n}回目）`);
     const r = await gemCall(key, m, parts, sr);
     if (r.ok && r.text) { localStorage.setItem(GEM_MODEL, id); return { text: r.text, model: m, search: sr }; }
     last = r.ok ? { status: 200, msg: '答えが空でした' } : r;
     if (!r.ok && ((r.status === 400 && /api key/i.test(r.msg)) || r.status === 403)) throw gemError(r.status, r.msg);
-    if (!r.ok && ![429, 404, 400, 500, 503].includes(r.status)) throw gemError(r.status, r.msg);
+    if (!r.ok && ![429, 404, 400, 500, 503, 'timeout', 'network'].includes(r.status)) throw gemError(r.status, r.msg);
     if (id === saved.join('|')) localStorage.removeItem(GEM_MODEL);
   }
   if (last && last.status === 429) throw new Error('Gemini の無料枠で使えるモデルが見つからないか、利用上限に達しています。少し時間をおいて試すか、Google AI Studio で利用状況を確認してください。' + (last.msg ? '（Google から：' + last.msg.slice(0, 200) + '）' : ''));
+  if (last && (last.status === 'timeout' || last.status === 'network')) throw new Error(`Gemini から返事がありませんでした（${last.msg}）。電波のよい所で、もう一度試してください。`);
   throw gemError(last ? last.status : 0, last ? last.msg : '');
 }
 async function shrinkImage(file) {
@@ -718,47 +733,67 @@ async function shrinkImage(file) {
   const blob = await new Promise(ok => cv.toBlob(ok, 'image/jpeg', 0.85));
   return await new Promise(ok => { const fr = new FileReader(); fr.onload = () => ok(String(fr.result).split(',')[1]); fr.readAsDataURL(blob); });
 }
-async function gemAsk({ name, file }) {
+async function gemAsk({ name, file }, onStep) {
   const key = gemKey(); if (!key) throw new Error('API キーが設定されていません。');
   const parts = [{ text: file ? photoPrompt(name) : textPrompt(name) }];
   if (file) parts.push({ inline_data: { mime_type: 'image/jpeg', data: await shrinkImage(file) } });
-  return (await gemRun(key, parts)).text;
+  return (await gemRun(key, parts, onStep)).text;
 }
 
 function renderAiTab(box) {
   const name = AI_NAME; AI_NAME = '';
   const photoNow = AI_PHOTO; AI_PHOTO = false;
   const auto = !!gemKey();
-  box.innerHTML = `<div class="step"><b>${auto ? '⚡ Gemini で自動で調べる' : '① AI に聞く'}</b>
-      <div class="quick three" style="margin-top:6px">
-        <button id="aCamBtn"><span class="ic">📷</span>撮って${auto ? '調べる' : '聞く'}</button>
-        <button id="aPickBtn"><span class="ic">🖼️</span>写真を選ぶ</button>
-        <button id="aAskText"><span class="ic">💬</span>名前で${auto ? '調べる' : '聞く'}</button>
+  const verb = auto ? '調べる' : '聞く';
+  box.innerHTML = `${auto ? `<div class="muted" style="margin-bottom:6px">⚡ 設定した Gemini で、アプリの中で自動で調べます。送るのは写真か入れた名前だけです。</div>`
+      : `<div class="muted" style="margin-bottom:6px">送り先：<b>${esc(aiLabel())}</b>（設定で変えられます）。AI に渡るのは、選んだ写真か入れた名前だけです。</div>`}
+    <div class="step"><b>📷 写真で${verb}</b>
+      <div class="quick two" style="margin-top:6px">
+        <button id="aCamBtn"><span class="ic">📷</span>撮る</button>
+        <button id="aPickBtn"><span class="ic">🖼️</span>アルバムから選ぶ</button>
       </div>
-      <label class="f" style="margin-top:8px">食品名・商品名（写真のときはメモとして添えます）<input id="aName" value="${esc(name)}" placeholder="例：セブンのサラダチキン、プロテイン1杯"></label>
       <input type="file" id="aCam" accept="image/*" capture="environment" hidden>
       <input type="file" id="aPick" accept="image/*" hidden>
       <div id="aPhotoBox"></div>
-      ${auto ? `<div class="muted">設定した Gemini API で、アプリの中で調べます。送るのは入れた名前か選んだ写真だけです。
-        <button class="small" id="aOuter" style="margin-top:4px">外の AI アプリで聞く（${esc(aiLabel())}）</button></div>`
-      : `<div class="muted">送り先：<b>${esc(aiLabel())}</b>（設定で変えられます）。AI に渡るのは、入れた名前か選んだ写真だけです。</div>`}
     </div>
+    <div class="step"><b>💬 名前で${verb}</b>
+      <form id="aForm" class="row" style="margin-top:6px" action="#">
+        <input id="aName" type="search" enterkeyhint="search" value="${esc(name)}" placeholder="例：マイプロテイン 抹茶" style="flex:1">
+        <button class="primary" id="aAskText" type="submit">${verb}</button>
+      </form>
+      <div class="muted" style="margin-top:4px">入れたらキーボードの確定（検索）でも${verb === '調べる' ? '調べ始めます' : '聞けます'}。</div>
+    </div>
+    ${auto ? `<button class="small" id="aOuter">外の AI アプリで聞く（${esc(aiLabel())}）</button>` : ''}
     <div id="aItems"></div>
     <${auto ? 'details' : 'div'} class="step" id="aPasteBox"><${auto ? 'summary' : 'b'} style="font-weight:700">${auto ? 'AI の答え（外の AI アプリの答えを貼るときもここ）' : '② AI の答えをコピーして、ここに貼り付け'}</${auto ? 'summary' : 'b'}>
       <textarea id="aAns" placeholder="AI の答えを全部コピーして、ここに貼り付け" style="margin-top:6px"></textarea>
       <button id="aPaste" style="width:100%;margin-top:6px">📋 コピーした答えを貼り付け</button>
     </${auto ? 'details' : 'div'}>`;
   let outer = !gemKey();   // true：外の AI アプリへ渡す（コピー＆貼り付け）、false：アプリ内で Gemini API を呼ぶ
-  const busy = on => { ['#aAskText', '#aCamBtn', '#aPickBtn'].forEach(id => $(id) && ($(id).disabled = on)); if (on) $('#aItems').innerHTML = '<div class="picked">⏳ Gemini が調べています…（10〜30秒ほど）</div>'; };
+  let tick = null;
+  const busy = on => {
+    ['#aAskText', '#aCamBtn', '#aPickBtn'].forEach(id => $(id) && ($(id).disabled = on));
+    clearInterval(tick);
+    if (!on) return;
+    const t0 = Date.now();
+    $('#aItems').innerHTML = `<div class="picked">⏳ <span id="aStep">Gemini で調べています</span>… <b id="aSec">0</b>秒
+      <div class="muted">ふつうは10〜30秒です。返事がないときは自動で別の方法に切り替えます。</div>
+      <button class="small" id="aStop" style="margin-top:6px">やめる</button></div>`;
+    $('#aStop').addEventListener('click', () => { if (GEM_ABORT) GEM_ABORT.forEach(f => f()); });
+    tick = setInterval(() => { const el = $('#aSec'); if (el) el.textContent = Math.round((Date.now() - t0) / 1000); else clearInterval(tick); }, 1000);
+    $('#aItems').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  };
   const runGem = async args => {
-    busy(true);
-    try { $('#aAns').value = await gemAsk(args); show(); }
-    catch (e) { $('#aItems').innerHTML = `<div class="alert" style="margin-top:8px">${esc(e.message)}</div>`; }
-    finally { busy(false); }
+    busy(true); GEM_ABORT = new Set();
+    try { $('#aAns').value = await gemAsk(args, msg => { const el = $('#aStep'); if (el) el.textContent = msg; }); busy(false); show(); }
+    catch (e) { busy(false); if ($('#aItems')) $('#aItems').innerHTML = `<div class="alert" style="margin-top:8px">${esc(e.message)}</div>`; }
+    finally { GEM_ABORT = null; }
   };
   if ($('#aOuter')) $('#aOuter').addEventListener('click', () => { outer = true; $('#aOuter').textContent = `このあとは ${aiLabel()} で聞きます`; $('#aOuter').disabled = true; $('#aPasteBox').open = true; });
-  $('#aAskText').addEventListener('click', () => {
+  $('#aForm').addEventListener('submit', e => {
+    e.preventDefault();
     const n = $('#aName').value.trim(); if (!n) { toast('食品名を入れてください'); return; }
+    $('#aName').blur();   // キーボードを閉じる
     if (outer) askText(n); else runGem({ name: n });
   });
   $('#aCamBtn').addEventListener('click', () => $('#aCam').click());
@@ -767,12 +802,12 @@ function renderAiTab(box) {
   const onPhoto = e => {
     const f = e.target.files[0]; if (!f) return;
     e.target.value = '';
-    if (!outer) { $('#aPhotoBox').innerHTML = `<img src="${URL.createObjectURL(f)}" alt="" style="max-width:100%;max-height:160px;border-radius:8px;display:block;margin:8px 0">`; runGem({ name: $('#aName').value.trim(), file: f }); return; }
+    if (!outer) { $('#aPhotoBox').innerHTML = `<img src="${URL.createObjectURL(f)}" alt="" style="max-width:100%;max-height:160px;border-radius:8px;display:block;margin:8px 0">`; runGem({ name: '', file: f }); return; }
     const url = URL.createObjectURL(f);
     $('#aPhotoBox').innerHTML = `<div class="picked"><img src="${url}" alt="" style="max-width:100%;max-height:200px;border-radius:8px;display:block;margin-bottom:8px">
       <button class="primary" id="aSend" style="width:100%">この写真を AI に送る</button>
       <div class="muted" style="margin-top:4px">共有メニューが開くので、使う AI（Gemini など）を選んでください。</div></div>`;
-    $('#aSend').addEventListener('click', () => sharePhoto(f, $('#aName').value.trim()));
+    $('#aSend').addEventListener('click', () => sharePhoto(f, ''));
   };
   $('#aCam').addEventListener('change', onPhoto);
   $('#aPick').addEventListener('change', onPhoto);
