@@ -661,26 +661,54 @@ function parseAi(text, fallback) {
 // 送るのはボタンを押したときの食品名か写真だけ（記録は送らない）。
 const GEM_KEY = 'diet.gemkey', GEM_MODEL = 'diet.gemmodel', GEM_API = 'https://generativelanguage.googleapis.com/v1beta/';
 const gemKey = () => localStorage.getItem(GEM_KEY) || '';
-async function gemFail(r) {
+// 使えるモデルの候補：新しい flash → flash-latest → flash-lite の順
+async function gemCandidates(key) {
+  const r = await fetch(GEM_API + 'models?pageSize=200', { headers: { 'x-goog-api-key': key } });
+  if (!r.ok) { const e = await gemRead(r); throw gemError(e.status, e.msg); }
+  const names = ((await r.json()).models || []).filter(m => (m.supportedGenerationMethods || []).includes('generateContent')).map(m => m.name.replace(/^models\//, ''));
+  const ver = (n, lite) => { const m = new RegExp('^gemini-(\\d+(?:\\.\\d+)?)-flash' + (lite ? '-lite' : '') + '$').exec(n); return m ? Number(m[1]) : -1; };
+  const byVer = lite => names.filter(n => ver(n, lite) >= 0).sort((a, b) => ver(b, lite) - ver(a, lite));
+  const out = [...byVer(false), ...names.filter(n => n === 'gemini-flash-latest'), ...byVer(true), ...names.filter(n => n === 'gemini-flash-lite-latest')];
+  if (!out.length) throw new Error('この API キーで使える Gemini のモデルが見つかりませんでした。');
+  return [...new Set(out)].slice(0, 5);
+}
+async function gemRead(r) {
   let msg = '';
   try { const j = await r.json(); msg = (j.error && j.error.message) || ''; } catch (e) {}
-  if (r.status === 400 && /api key/i.test(msg)) return new Error('API キーが正しくありません。設定で入れ直してください。');
-  if (r.status === 429) return new Error('Gemini の利用上限に達しました。しばらく待ってから試してください。');
-  if (r.status === 403) return new Error('この API キーでは Gemini を使えません（権限がありません）。');
-  return new Error(`Gemini からエラーが返りました（${r.status}）${msg ? '：' + msg : ''}`);
+  return { ok: false, status: r.status, msg };
 }
-// 使えるモデルの中から、新しい flash 系を選んで覚えておく
-async function gemModel(key, fresh) {
-  if (!fresh) { const m = localStorage.getItem(GEM_MODEL); if (m) return m; }
-  const r = await fetch(GEM_API + 'models?pageSize=200', { headers: { 'x-goog-api-key': key } });
-  if (!r.ok) throw await gemFail(r);
-  const names = ((await r.json()).models || []).filter(m => (m.supportedGenerationMethods || []).includes('generateContent')).map(m => m.name.replace(/^models\//, ''));
-  const ver = n => { const m = /^gemini-(\d+(?:\.\d+)?)-flash$/.exec(n); return m ? Number(m[1]) : -1; };
-  const stable = names.filter(n => ver(n) >= 0).sort((a, b) => ver(b) - ver(a));
-  const pick = stable[0] || names.find(n => n === 'gemini-flash-latest') || names.find(n => /flash/.test(n) && !/lite|image|tts|live|audio/.test(n));
-  if (!pick) throw new Error('使える Gemini のモデルが見つかりませんでした。');
-  localStorage.setItem(GEM_MODEL, pick);
-  return pick;
+function gemError(status, msg) {
+  if (status === 400 && /api key/i.test(msg)) return new Error('API キーが正しくありません。設定で入れ直してください。');
+  if (status === 403) return new Error('この API キーでは Gemini を使えません（権限がありません）。' + (msg ? '（Google から：' + msg.slice(0, 160) + '）' : ''));
+  return new Error(`Gemini からエラーが返りました（${status}）${msg ? '：' + msg.slice(0, 200) : ''}`);
+}
+async function gemCall(key, model, parts, search) {
+  const body = { contents: [{ role: 'user', parts }] };
+  if (search) body.tools = [{ google_search: {} }];
+  const r = await fetch(GEM_API + 'models/' + model + ':generateContent', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key }, body: JSON.stringify(body) });
+  if (!r.ok) return gemRead(r);
+  const j = await r.json();
+  const text = ((j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || []).map(p => p.text || '').join('').trim();
+  return { ok: true, text };
+}
+// 前に使えた組み合わせから試し、だめなら「検索あり→なし」「新しいモデル→軽いモデル」の順に試す。使えた組み合わせを覚える
+async function gemRun(key, parts) {
+  const combos = [];
+  const saved = (localStorage.getItem(GEM_MODEL) || '').split('|');
+  if (saved[0]) combos.push([saved[0], saved[1] !== '0']);
+  (await gemCandidates(key)).forEach(m => combos.push([m, true], [m, false]));
+  const seen = new Set(); let last = null;
+  for (const [m, sr] of combos) {
+    const id = m + '|' + (sr ? 1 : 0); if (seen.has(id)) continue; seen.add(id);
+    const r = await gemCall(key, m, parts, sr);
+    if (r.ok && r.text) { localStorage.setItem(GEM_MODEL, id); return { text: r.text, model: m, search: sr }; }
+    last = r.ok ? { status: 200, msg: '答えが空でした' } : r;
+    if (!r.ok && ((r.status === 400 && /api key/i.test(r.msg)) || r.status === 403)) throw gemError(r.status, r.msg);
+    if (!r.ok && ![429, 404, 400, 500, 503].includes(r.status)) throw gemError(r.status, r.msg);
+    if (id === saved.join('|')) localStorage.removeItem(GEM_MODEL);
+  }
+  if (last && last.status === 429) throw new Error('Gemini の無料枠で使えるモデルが見つからないか、利用上限に達しています。少し時間をおいて試すか、Google AI Studio で利用状況を確認してください。' + (last.msg ? '（Google から：' + last.msg.slice(0, 200) + '）' : ''));
+  throw gemError(last ? last.status : 0, last ? last.msg : '');
 }
 async function shrinkImage(file) {
   const bmp = await createImageBitmap(file);
@@ -694,55 +722,49 @@ async function gemAsk({ name, file }) {
   const key = gemKey(); if (!key) throw new Error('API キーが設定されていません。');
   const parts = [{ text: file ? photoPrompt(name) : textPrompt(name) }];
   if (file) parts.push({ inline_data: { mime_type: 'image/jpeg', data: await shrinkImage(file) } });
-  const body = JSON.stringify({ contents: [{ role: 'user', parts }], tools: [{ google_search: {} }] });
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const model = await gemModel(key, attempt > 0);
-    const r = await fetch(GEM_API + 'models/' + model + ':generateContent', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key }, body });
-    if (r.status === 404 && attempt === 0) { localStorage.removeItem(GEM_MODEL); continue; }
-    if (!r.ok) throw await gemFail(r);
-    const j = await r.json();
-    const text = ((j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || []).map(p => p.text || '').join('').trim();
-    if (!text) throw new Error('Gemini から答えが返りませんでした。もう一度試してください。');
-    return text;
-  }
+  return (await gemRun(key, parts)).text;
 }
 
 function renderAiTab(box) {
   const name = AI_NAME; AI_NAME = '';
   const photoNow = AI_PHOTO; AI_PHOTO = false;
-  box.innerHTML = `<div class="step"><b>① AI に聞く</b>
-      <div class="quick two" style="margin-top:6px">
-        <button id="aAskPhoto"><span class="ic">📷</span>写真で聞く</button>
-        <button id="aAskText"><span class="ic">💬</span>名前で聞く</button>
+  const auto = !!gemKey();
+  box.innerHTML = `<div class="step"><b>${auto ? '⚡ Gemini で自動で調べる' : '① AI に聞く'}</b>
+      <div class="quick three" style="margin-top:6px">
+        <button id="aCamBtn"><span class="ic">📷</span>撮って${auto ? '調べる' : '聞く'}</button>
+        <button id="aPickBtn"><span class="ic">🖼️</span>写真を選ぶ</button>
+        <button id="aAskText"><span class="ic">💬</span>名前で${auto ? '調べる' : '聞く'}</button>
       </div>
       <label class="f" style="margin-top:8px">食品名・商品名（写真のときはメモとして添えます）<input id="aName" value="${esc(name)}" placeholder="例：セブンのサラダチキン、プロテイン1杯"></label>
-      <input type="file" id="aPhoto" accept="image/*" hidden>
+      <input type="file" id="aCam" accept="image/*" capture="environment" hidden>
+      <input type="file" id="aPick" accept="image/*" hidden>
       <div id="aPhotoBox"></div>
-      ${gemKey() ? `<div class="muted">⚡ 設定した Gemini API で、アプリの中で調べます。送るのは入れた名前か選んだ写真だけです。
+      ${auto ? `<div class="muted">設定した Gemini API で、アプリの中で調べます。送るのは入れた名前か選んだ写真だけです。
         <button class="small" id="aOuter" style="margin-top:4px">外の AI アプリで聞く（${esc(aiLabel())}）</button></div>`
       : `<div class="muted">送り先：<b>${esc(aiLabel())}</b>（設定で変えられます）。AI に渡るのは、入れた名前か選んだ写真だけです。</div>`}
     </div>
-    <div class="step"><b>② AI の答えをコピーして、ここに貼り付け</b>
+    <div id="aItems"></div>
+    <${auto ? 'details' : 'div'} class="step" id="aPasteBox"><${auto ? 'summary' : 'b'} style="font-weight:700">${auto ? 'AI の答え（外の AI アプリの答えを貼るときもここ）' : '② AI の答えをコピーして、ここに貼り付け'}</${auto ? 'summary' : 'b'}>
       <textarea id="aAns" placeholder="AI の答えを全部コピーして、ここに貼り付け" style="margin-top:6px"></textarea>
       <button id="aPaste" style="width:100%;margin-top:6px">📋 コピーした答えを貼り付け</button>
-    </div>
-    <div id="aItems"></div>`;
+    </${auto ? 'details' : 'div'}>`;
   let outer = !gemKey();   // true：外の AI アプリへ渡す（コピー＆貼り付け）、false：アプリ内で Gemini API を呼ぶ
-  const busy = on => { ['#aAskText', '#aAskPhoto'].forEach(id => $(id) && ($(id).disabled = on)); if (on) $('#aItems').innerHTML = '<div class="picked">⏳ Gemini が調べています…（10〜30秒ほど）</div>'; };
+  const busy = on => { ['#aAskText', '#aCamBtn', '#aPickBtn'].forEach(id => $(id) && ($(id).disabled = on)); if (on) $('#aItems').innerHTML = '<div class="picked">⏳ Gemini が調べています…（10〜30秒ほど）</div>'; };
   const runGem = async args => {
     busy(true);
     try { $('#aAns').value = await gemAsk(args); show(); }
     catch (e) { $('#aItems').innerHTML = `<div class="alert" style="margin-top:8px">${esc(e.message)}</div>`; }
     finally { busy(false); }
   };
-  if ($('#aOuter')) $('#aOuter').addEventListener('click', () => { outer = true; $('#aOuter').textContent = `このあとは ${aiLabel()} で聞きます`; $('#aOuter').disabled = true; });
+  if ($('#aOuter')) $('#aOuter').addEventListener('click', () => { outer = true; $('#aOuter').textContent = `このあとは ${aiLabel()} で聞きます`; $('#aOuter').disabled = true; $('#aPasteBox').open = true; });
   $('#aAskText').addEventListener('click', () => {
     const n = $('#aName').value.trim(); if (!n) { toast('食品名を入れてください'); return; }
     if (outer) askText(n); else runGem({ name: n });
   });
-  $('#aAskPhoto').addEventListener('click', () => $('#aPhoto').click());
-  if (photoNow) $('#aPhoto').click();
-  $('#aPhoto').addEventListener('change', e => {
+  $('#aCamBtn').addEventListener('click', () => $('#aCam').click());
+  $('#aPickBtn').addEventListener('click', () => $('#aPick').click());
+  if (photoNow) $('#aCamBtn').focus();
+  const onPhoto = e => {
     const f = e.target.files[0]; if (!f) return;
     e.target.value = '';
     if (!outer) { $('#aPhotoBox').innerHTML = `<img src="${URL.createObjectURL(f)}" alt="" style="max-width:100%;max-height:160px;border-radius:8px;display:block;margin:8px 0">`; runGem({ name: $('#aName').value.trim(), file: f }); return; }
@@ -751,7 +773,9 @@ function renderAiTab(box) {
       <button class="primary" id="aSend" style="width:100%">この写真を AI に送る</button>
       <div class="muted" style="margin-top:4px">共有メニューが開くので、使う AI（Gemini など）を選んでください。</div></div>`;
     $('#aSend').addEventListener('click', () => sharePhoto(f, $('#aName').value.trim()));
-  });
+  };
+  $('#aCam').addEventListener('change', onPhoto);
+  $('#aPick').addEventListener('change', onPhoto);
   const show = () => {
     const items = parseAi($('#aAns').value, $('#aName').value.trim());
     const box2 = $('#aItems');
@@ -1117,8 +1141,12 @@ function renderSettings() {
   $('#gSave').addEventListener('click', async () => {
     const k = $('#gKey').value.trim(); if (!k) { toast('API キーを入れてください'); return; }
     $('#gMsg').textContent = '確かめています…';
-    try { const m = await gemModel(k, true); localStorage.setItem(GEM_KEY, k); renderSettings(); toast(`使えます（${m}）。保存しました`); }
-    catch (e) { localStorage.removeItem(GEM_MODEL); $('#gMsg').textContent = e.message; }
+    localStorage.removeItem(GEM_MODEL);
+    try {
+      const r = await gemRun(k, [{ text: textPrompt('ごはん 茶碗1杯') }]);
+      localStorage.setItem(GEM_KEY, k); renderSettings();
+      toast(`使えます（${r.model}${r.search ? '・Google 検索あり' : ''}）。保存しました`);
+    } catch (e) { $('#gMsg').textContent = e.message; }
   });
   if ($('#gDel')) $('#gDel').addEventListener('click', () => { localStorage.removeItem(GEM_KEY); localStorage.removeItem(GEM_MODEL); renderSettings(); toast('キーを消しました'); });
   $('#dExport').addEventListener('click', exportJson);

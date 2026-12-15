@@ -1,5 +1,5 @@
 // 公開するファイルを変えたら CACHE の版を上げる
-const CACHE = 'diet-v6';
+const CACHE = 'diet-v7';
 const FILES = ['./', 'index.html', 'app.js', 'manifest.json', 'data/foods.json', 'icons/icon-192.png', 'icons/icon-512.png'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));
