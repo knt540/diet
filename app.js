@@ -1,7 +1,7 @@
 'use strict';
 /* カロリー収支ノート — データはすべて端末内（localStorage）に保存し、外部には送らない。 */
 
-const APP_VERSION = 'v11';   // sw.js の CACHE とそろえる
+const APP_VERSION = 'v12';   // sw.js の CACHE とそろえる
 // ===== 保存 =====
 const KEY = 'diet.v1';
 const SLOTS = ['朝', '昼', '夜', '間食', 'その他'];
@@ -669,9 +669,11 @@ async function gemCandidates(key) {
   const names = ((await r.json()).models || []).filter(m => (m.supportedGenerationMethods || []).includes('generateContent')).map(m => m.name.replace(/^models\//, ''));
   const ver = (n, lite) => { const m = new RegExp('^gemini-(\\d+(?:\\.\\d+)?)-flash' + (lite ? '-lite' : '') + '$').exec(n); return m ? Number(m[1]) : -1; };
   const byVer = lite => names.filter(n => ver(n, lite) >= 0).sort((a, b) => ver(b, lite) - ver(a, lite));
-  const out = [...byVer(false), ...names.filter(n => n === 'gemini-flash-latest'), ...byVer(true), ...names.filter(n => n === 'gemini-flash-lite-latest')];
+  const flash = [...byVer(false), ...names.filter(n => n === 'gemini-flash-latest')];
+  const lite = [...byVer(true), ...names.filter(n => n === 'gemini-flash-lite-latest')];
+  const out = []; for (let i = 0; i < Math.max(flash.length, lite.length); i++) { if (flash[i]) out.push(flash[i]); if (lite[i]) out.push(lite[i]); }
   if (!out.length) throw new Error('この API キーで使える Gemini のモデルが見つかりませんでした。');
-  return [...new Set(out)].slice(0, 5);
+  return [...new Set(out)].slice(0, 8);
 }
 // エラーの中身を読む。429 のときは、どの上限か（quotaId・上限値）と、何秒待てばよいか（retryDelay）も取る
 async function gemRead(r) {
@@ -712,17 +714,19 @@ function gemError(status, msg) {
   return new Error(`Gemini からエラーが返りました（${status}）${msg ? '：' + msg.slice(0, 200) : ''}`);
 }
 let GEM_ABORT = null;   // 「やめる」用
-async function gemCall(key, model, parts, search) {
+async function gemCall(key, model, parts, search, group) {
   const body = { contents: [{ role: 'user', parts }] };
   if (search) body.tools = [{ google_search: {} }];
-  const ctl = new AbortController(), limit = search ? 40000 : 30000;
+  const ctl = new AbortController(), limit = 25000;
   const timer = setTimeout(() => ctl.abort('timeout'), limit);
   const stop = () => ctl.abort('cancel');
   if (GEM_ABORT) GEM_ABORT.add(stop);
+  if (group) group.add(() => ctl.abort('won'));   // ほかの問い合わせで答えが出たら止める
   let r;
   try { r = await fetch(GEM_API + 'models/' + model + ':generateContent', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key }, body: JSON.stringify(body), signal: ctl.signal }); }
   catch (e) {
     if (ctl.signal.reason === 'cancel') throw new Error('やめました。');
+    if (ctl.signal.reason === 'won') return { ok: false, status: 'won', msg: '' };
     if (ctl.signal.aborted) return { ok: false, status: 'timeout', msg: `${limit / 1000}秒たっても返事がありませんでした` };
     return { ok: false, status: 'network', msg: 'インターネットにつながらないか、通信が切れました' };
   } finally { clearTimeout(timer); if (GEM_ABORT) GEM_ABORT.delete(stop); }
@@ -731,42 +735,51 @@ async function gemCall(key, model, parts, search) {
   const text = ((j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || []).map(p => p.text || '').join('').trim();
   return { ok: true, text };
 }
-// 前に使えた組み合わせから試し、だめなら「検索あり→なし」「新しいモデル→軽いモデル」の順に試す。使えた組み合わせを覚える
+// いくつかのモデルに同時に問い合わせ、最初に返ってきた答えを使う（Google 側が混んでいても待たされにくい）。
+// 前に使えた組み合わせを先頭に、新しい flash と軽い flash-lite を混ぜて 3 つずつ。使えた組み合わせを覚える。
+// 検索つきが上限になったら、1時間は検索なしで問い合わせる
+const GEM_NOSEARCH = 'diet.gemnosearch';
 async function gemRun(key, parts, onStep) {
-  const combos = [];
+  const noSearchUntil = Number(localStorage.getItem(GEM_NOSEARCH) || 0);
+  let searchOk = Date.now() > noSearchUntil;
   const saved = (localStorage.getItem(GEM_MODEL) || '').split('|');
-  if (saved[0]) combos.push([saved[0], saved[1] !== '0']);
-  (await gemCandidates(key)).forEach(m => combos.push([m, true], [m, false]));
-  const seen = new Set(), list = [];
-  combos.forEach(([m, sr]) => { const id = m + '|' + (sr ? 1 : 0); if (!seen.has(id)) { seen.add(id); list.push([m, sr, id]); } });
-  let last = null, n = 0, noSearch = false; const why = [];
-  for (const [m, sr, id] of list) {
-    if (n >= 6) break;
-    if (sr && noSearch) continue;   // 検索つきが上限なら、ほかのモデルでも検索つきは同じなので飛ばす
-    n++;
-    if (onStep) onStep(`${m}${sr ? '（Google 検索あり）' : ''}で調べています（${n}回目）`);
-    const r = await gemCall(key, m, parts, sr);
-    if (r.ok && r.text) { localStorage.setItem(GEM_MODEL, id); return { text: r.text, model: m, search: sr }; }
-    last = r.ok ? { status: 200, msg: '答えが空でした' } : r;
-    why.push(`${m}${sr ? '（検索あり）' : ''}：${r.status === 429 ? quotaText(r) : stepText(last)}`);
-    if (!r.ok && r.status === 429) {
-      if (sr) noSearch = true;
-      // 1分あたりの上限なら、ほかを試しても同じなので待ってもらう
-      const q = r.quota || [];
-      if (q.some(v => /PerMinute|per_minute/i.test(v.id) && String(v.value) !== '0')) break;
-    }
-    if (!r.ok && ((r.status === 400 && /api key/i.test(r.msg)) || r.status === 403)) throw gemError(r.status, r.msg);
-    if (!r.ok && ![429, 404, 400, 500, 503, 'timeout', 'network'].includes(r.status)) throw gemError(r.status, r.msg);
-    if (id === saved.join('|')) localStorage.removeItem(GEM_MODEL);
+  const models = await gemCandidates(key);
+  const list = [], seen = new Set();
+  const add = (m, sr) => { const id = m + '|' + (sr ? 1 : 0); if (m && !seen.has(id)) { seen.add(id); list.push({ m, sr, id }); } };
+  if (saved[0] && (saved[1] === '0' || searchOk)) add(saved[0], saved[1] !== '0');
+  if (searchOk) add(models[0], true);
+  models.forEach(m => add(m, false));
+  const why = [], bad = new Set(); let n = 0;
+  const label = a => a.m + (a.sr ? '（検索あり）' : '');
+  for (let wave = 0; wave < 2; wave++) {
+    const batch = list.filter(a => !a.done && !bad.has(a.m) && (!a.sr || searchOk)).slice(0, 3);
+    if (!batch.length) break;
+    batch.forEach(a => a.done = true); n += batch.length;
+    if (onStep) onStep(`${batch.map(label).join('、')} に同時に問い合わせています（${n}回目まで）`);
+    const group = new Set();
+    const hit = await new Promise(resolve => {
+      let left = batch.length;
+      batch.forEach(a => gemCall(key, a.m, parts, a.sr, group).then(r => {
+        if (r.ok && r.text) { group.forEach(f => f()); resolve({ a, r }); return; }
+        if (r.status !== 'won') {
+          const res = r.ok ? { status: 200, msg: '' } : r;
+          why.push(`${label(a)}：${res.status === 429 ? quotaText(res) : stepText(res)}`);
+          if (res.status === 429 && a.sr) { searchOk = false; localStorage.setItem(GEM_NOSEARCH, Date.now() + 3600000); }
+          if (res.status === 404) bad.add(a.m);
+          if ((res.status === 400 && /api key/i.test(res.msg)) || res.status === 403) { group.forEach(f => f()); resolve({ fatal: res }); return; }
+        }
+        if (--left === 0) resolve(null);
+      }, e => resolve({ err: e })));
+    });
+    if (hit && hit.err) throw hit.err;
+    if (hit && hit.fatal) throw gemError(hit.fatal.status, hit.fatal.msg);
+    if (hit) { localStorage.setItem(GEM_MODEL, hit.a.id); return { text: hit.r.text, model: hit.a.m, search: hit.a.sr }; }
+    if (why.some(w => /1分あたり/.test(w))) break;
   }
-  if (why.some(w => /上限/.test(w))) {
-    const zero = why.every(w => /上限 0/.test(w));
-    throw new Error((zero ? 'この API キーでは、Gemini の無料枠が使えないようです。Google AI Studio の「API キー」の画面で、プラン（Free / 有料）や利用状況を確かめてください。'
-      : why.some(w => /混んで|返事が/.test(w)) ? 'Gemini が混んでいるか、利用上限に達しています。少し時間をおいてから試してください。'
-      : 'Gemini の利用上限に達しました。少し時間をおいてから試してください。') + '\n' + why.join('\n'));
-  }
-  if (last && (last.status === 'timeout' || last.status === 'network')) throw new Error('Gemini から返事がありませんでした。電波のよい所で、もう一度試してください。\n' + why.join('\n'));
-  throw gemError(last ? last.status : 0, last ? last.msg : '');
+  if (saved[0]) localStorage.removeItem(GEM_MODEL);
+  const zero = why.length && why.filter(w => /上限/.test(w)).length === why.length && why.every(w => /上限 0/.test(w));
+  throw new Error((zero ? 'この API キーでは、Gemini の無料枠が使えないようです。Google AI Studio の「API キー」の画面で、プラン（Free / 有料）や利用状況を確かめてください。'
+    : 'Gemini から答えをもらえませんでした（Google 側が混んでいるか、利用上限です）。少し時間をおくか、下の「外の AI アプリで聞く」を使ってください。') + '\n' + why.join('\n'));
 }
 async function shrinkImage(file) {
   const bmp = await createImageBitmap(file);
@@ -820,7 +833,7 @@ function renderAiTab(box) {
     if (!on) return;
     const t0 = Date.now();
     $('#aItems').innerHTML = `<div class="picked">⏳ <span id="aStep">Gemini で調べています</span>… <b id="aSec">0</b>秒
-      <div class="muted">ふつうは10〜30秒です。返事がないときは自動で別の方法に切り替えます。</div>
+      <div class="muted">いくつかのモデルに同時に聞いて、早く返ってきた答えを使います。</div>
       <button class="small" id="aStop" style="margin-top:6px">やめる</button></div>`;
     $('#aStop').addEventListener('click', () => { if (GEM_ABORT) GEM_ABORT.forEach(f => f()); });
     tick = setInterval(() => { const el = $('#aSec'); if (el) el.textContent = Math.round((Date.now() - t0) / 1000); else clearInterval(tick); }, 1000);
